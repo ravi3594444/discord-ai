@@ -1,0 +1,129 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Workspace-safe account profile and preferences for a signed-in Relay user (contains no PII such as email).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "User-chosen display name shown in the Relay workspace."
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_\\-]+$",
+          "description": "Lowercase mention handle for the user."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Profile photo URL or empty string."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["online", "busy", "away"],
+          "description": "User presence state inside Relay."
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["dark", "light"],
+          "description": "Saved color theme preference."
+        },
+        "threadStyle": {
+          "type": "string",
+          "enum": ["clean", "bubbles"],
+          "description": "Saved chat thread density preference."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last profile update."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "handle",
+        "photoURL",
+        "status",
+        "theme",
+        "threadStyle",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateAccount": {
+      "title": "UserPrivateAccount",
+      "description": "Strictly owner-isolated PII record containing the user's verified email and login metadata.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified account email address."
+        },
+        "lastSignInAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the most recent sign-in."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the private account record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last private account update."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "lastSignInAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Owner-scoped Relay user profile and workspace preferences (zero PII)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": {
+        "$ref": "#/entities/UserPrivateAccount"
+      },
+      "description": "Strictly owner-isolated private account document (docId = 'account') holding verified email and sign-in timestamp."
+    }
+  }
+}

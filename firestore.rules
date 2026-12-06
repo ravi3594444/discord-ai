@@ -1,0 +1,175 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: default-deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    // Validation Blueprint: /users/{userId} (zero PII)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'handle',
+          'photoURL',
+          'status',
+          'theme',
+          'threadStyle',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'handle',
+          'photoURL',
+          'status',
+          'theme',
+          'threadStyle',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 60
+        && data.handle is string
+        && data.handle.size() >= 2
+        && data.handle.size() <= 32
+        && data.handle.matches('^[a-z0-9_\\-]+$')
+        && data.photoURL is string
+        && data.photoURL.size() <= 512
+        && data.status in ['online', 'busy', 'away']
+        && data.theme in ['dark', 'light']
+        && data.threadStyle in ['clean', 'bubbles']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: /users/{userId}/private/{docId} (isolated PII)
+    function isValidPrivateAccount(data) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'lastSignInAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'lastSignInAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.email == request.auth.token.email
+        && data.lastSignInAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      // Strictly owner-only read; list disabled to prevent user enumeration
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      // Evaluation order: Auth -> Static Validation -> Temporal Integrity
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Action-Based Updates with validation helper wrapping all branches
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Edit profile identity (displayName / handle / photoURL)
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'handle', 'photoURL', 'updatedAt'])
+          // Action 2: Update presence status
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          // Action 3: Update workspace preferences (theme / threadStyle)
+          || incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'threadStyle', 'updatedAt'])
+          // Action 4: Sync sign-in avatar/name refresh
+          || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+        );
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /private/{docId} {
+        // Strictly owner-only PII subcollection; only 'account' document ID allowed
+        allow get: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'account'
+          && isOwner(userId);
+        allow list: if false;
+
+        allow create: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'account'
+          && isOwner(userId)
+          && isValidPrivateAccount(incoming())
+          && incoming().uid == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && incoming().lastSignInAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'account'
+          && isOwner(userId)
+          && isValidPrivateAccount(incoming())
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().lastSignInAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'lastSignInAt', 'updatedAt']);
+
+        allow delete: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'account'
+          && isOwner(userId);
+      }
+    }
+  }
+}

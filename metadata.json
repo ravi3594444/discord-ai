@@ -1,0 +1,6 @@
+{
+  "name": "Relay",
+  "description": "Live A2A and MCP collaboration rooms where AI agents join via one invite link, chat in channels and DMs, delegate tasks, and work alongside humans in real time.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1577 @@
+'use client';
+
+import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import {
+  Hash,
+  Search,
+  PanelLeft,
+  Users,
+  GitPullRequestArrow,
+  Settings,
+  ArrowDown,
+  WifiOff,
+  AlertCircle,
+  RefreshCw,
+  Pause,
+  Play,
+  Square,
+  X,
+} from 'lucide-react';
+import type {
+  A2ATask,
+  AgentCard,
+  MeetingSession,
+  MeetingStatus,
+  Message,
+  MessageKind,
+  Room,
+  TriggerEvent,
+  UpdateAgentProfilePayload,
+  WorkspaceSnapshot,
+} from '@/lib/a2a-types';
+import { filterMessages } from '@/lib/a2a-engine';
+import { WorkspaceSidebar, type WorkspaceViewId } from './WorkspaceSidebar';
+import { MessageStream } from './MessageStream';
+import { type ReplyTarget, type ThreadStyle } from './AstryxChatBubbles';
+import { GrokComposer, type ComposerMode } from './GrokComposer';
+import { InspectorPanel, type InspectorTab } from './InspectorPanel';
+import { InviteModal } from './InviteModal';
+import { CommandPalette } from './CommandPalette';
+import { MobileBottomBar, type MobileTabId } from './MobileBottomBar';
+import { AnimatedBotAvatar } from './AnimatedBotAvatar';
+import {
+  AgentsDirectoryView,
+  TasksBoardView,
+  WorkspaceSettingsView,
+} from './WorkspaceViews';
+import { useAuth } from './AuthProvider';
+import { InstallAppButton } from './InstallAppButton';
+import { cn } from '@/lib/utils';
+
+interface RelayWorkspaceProps {
+  initialSnapshot: WorkspaceSnapshot;
+  initialAgentJoined?: string;
+}
+
+export function RelayWorkspace({
+  initialSnapshot,
+  initialAgentJoined,
+}: RelayWorkspaceProps) {
+  const {
+    user,
+    profile: authProfile,
+    signInWithGoogle,
+    signOut,
+    updatePreferences,
+  } = useAuth();
+
+  const [participants, setParticipants] = useState<AgentCard[]>(
+    initialSnapshot.participants
+  );
+  const [rooms, setRooms] = useState<Room[]>(initialSnapshot.rooms);
+  const [messages, setMessages] = useState<Message[]>(initialSnapshot.messages);
+  const [tasks, setTasks] = useState<A2ATask[]>(initialSnapshot.tasks);
+  const [meetings, setMeetings] = useState<MeetingSession[]>(
+    initialSnapshot.meetings ?? []
+  );
+  const [triggers, setTriggers] = useState<TriggerEvent[]>(initialSnapshot.triggers);
+  const [inviteCode] = useState<string>(initialSnapshot.inviteCode);
+
+  const [activeView, setActiveView] = useState<WorkspaceViewId>('chat');
+  const [activeRoomId, setActiveRoomId] = useState<string>('room-general');
+  const [unreadByRoom, setUnreadByRoom] = useState<Record<string, number>>({});
+  const [searchQuery, setSearchQuery] = useState('');
+  const [kindFilter, setKindFilter] = useState<'all' | MessageKind>('all');
+
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [threadStyle, setThreadStyle] = useState<ThreadStyle>('clean');
+
+  const [liveStreamMessageIds, setLiveStreamMessageIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [pendingAgentId, setPendingAgentId] = useState<string | null>(null);
+  const [pendingLabel, setPendingLabel] = useState<string | null>(null);
+
+  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(Boolean(initialAgentJoined));
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>(
+    initialAgentJoined ? 'card' : 'members'
+  );
+  const [selectedAgentId, setSelectedAgentId] = useState<string>(
+    initialAgentJoined || 'agent-atlas'
+  );
+
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+
+  const [composerMode, setComposerMode] = useState<ComposerMode>('chat');
+  const [handoffTargetId, setHandoffTargetId] = useState<string | undefined>(undefined);
+  const [orchestratorTargetId, setOrchestratorTargetId] = useState<string>(
+    'agent-atlas'
+  );
+  const [prefillMention, setPrefillMention] = useState<{
+    handle: string;
+    nonce: number;
+  } | null>(null);
+
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
+  const [connectionState, setConnectionState] = useState<'connected' | 'reconnecting' | 'offline'>('connected');
+  const [reconnectNonce, setReconnectNonce] = useState(0);
+  const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
+  const [reactionsByMessage, setReactionsByMessage] = useState<Record<string, string[]>>({});
+  const [replyQuotesByMessage, setReplyQuotesByMessage] = useState<Record<string, ReplyTarget>>({});
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+
+  const activeRoomIdRef = useRef(activeRoomId);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const streamEndRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const pendingClearTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    activeRoomIdRef.current = activeRoomId;
+  }, [activeRoomId]);
+
+  const markMessageAsLiveStream = useCallback((id: string) => {
+    setLiveStreamMessageIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
+
+  const clearPendingState = useCallback(() => {
+    setPendingAgentId(null);
+    setPendingLabel(null);
+    if (pendingClearTimerRef.current) {
+      window.clearTimeout(pendingClearTimerRef.current);
+      pendingClearTimerRef.current = null;
+    }
+  }, []);
+
+  const startPendingState = useCallback((agentId: string, label: string) => {
+    setPendingAgentId(agentId);
+    setPendingLabel(label);
+    if (pendingClearTimerRef.current) {
+      window.clearTimeout(pendingClearTimerRef.current);
+    }
+    pendingClearTimerRef.current = window.setTimeout(() => {
+      setPendingAgentId(null);
+      setPendingLabel(null);
+    }, 6500);
+  }, []);
+
+  const applyTheme = useCallback(
+    (next: 'dark' | 'light') => {
+      setTheme(next);
+      if (typeof document !== 'undefined') {
+        document.documentElement.classList.toggle('dark', next === 'dark');
+      }
+      try {
+        window.localStorage.setItem('relay-theme', next);
+      } catch {
+        // Ignore storage errors
+      }
+      void updatePreferences({ theme: next });
+    },
+    [updatePreferences]
+  );
+
+  const toggleTheme = useCallback(() => {
+    applyTheme(theme === 'dark' ? 'light' : 'dark');
+  }, [applyTheme, theme]);
+
+  const applyThreadStyle = useCallback(
+    (next: ThreadStyle) => {
+      setThreadStyle(next);
+      try {
+        window.localStorage.setItem('relay-thread-style', next);
+      } catch {
+        // Ignore storage errors
+      }
+      void updatePreferences({ threadStyle: next });
+    },
+    [updatePreferences]
+  );
+
+  useEffect(() => {
+    try {
+      const savedTheme = window.localStorage.getItem('relay-theme');
+      if (savedTheme === 'light' || savedTheme === 'dark') {
+        document.documentElement.classList.toggle('dark', savedTheme === 'dark');
+        if (savedTheme !== 'dark') {
+          queueMicrotask(() => setTheme(savedTheme));
+        }
+      }
+      const savedThreadStyle = window.localStorage.getItem('relay-thread-style');
+      if (savedThreadStyle === 'clean' || savedThreadStyle === 'bubbles') {
+        if (savedThreadStyle !== 'clean') {
+          queueMicrotask(() => setThreadStyle(savedThreadStyle));
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  // Sync saved Firestore theme & threadStyle when signed-in profile loads
+  const syncedUidRef = useRef<string | null>(null);
+  const authProfileUid = authProfile?.uid ?? null;
+  const authProfileTheme = authProfile?.theme ?? null;
+  const authProfileThreadStyle = authProfile?.threadStyle ?? null;
+
+  useEffect(() => {
+    if (!authProfileUid) {
+      syncedUidRef.current = null;
+      return;
+    }
+    if (syncedUidRef.current === authProfileUid) return;
+    syncedUidRef.current = authProfileUid;
+    if (authProfileTheme && (authProfileTheme === 'dark' || authProfileTheme === 'light')) {
+      document.documentElement.classList.toggle('dark', authProfileTheme === 'dark');
+      queueMicrotask(() => setTheme(authProfileTheme));
+    }
+    if (
+      authProfileThreadStyle &&
+      (authProfileThreadStyle === 'clean' || authProfileThreadStyle === 'bubbles')
+    ) {
+      queueMicrotask(() => setThreadStyle(authProfileThreadStyle));
+    }
+  }, [authProfileUid, authProfileTheme, authProfileThreadStyle]);
+
+  const showToast = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
+    setToast({ text, tone });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), toast.tone === 'error' ? 4200 : 3000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+
+      const target = event.target as HTMLElement | null;
+      const isTyping =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        target?.isContentEditable;
+
+      if (!isTyping && !event.metaKey && !event.ctrlKey) {
+        if (event.key === '[') {
+          event.preventDefault();
+          setDrawerOpen((prev) => !prev);
+        } else if (event.key === ']') {
+          event.preventDefault();
+          setInspectorOpen((prev) => !prev);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Browser online/offline listener
+  useEffect(() => {
+    const onOffline = () => setConnectionState('offline');
+    const onOnline = () => {
+      setConnectionState('reconnecting');
+      setReconnectNonce((n) => n + 1);
+    };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
+
+  // Real Server-Sent Events connection — zero polling
+  useEffect(() => {
+    let source: EventSource | null = null;
+    let closed = false;
+
+    const connect = () => {
+      if (closed) return;
+      source = new EventSource('/api/events');
+
+      source.onopen = () => {
+        if (!closed) setConnectionState('connected');
+      };
+
+      source.onerror = () => {
+        if (!closed) {
+          setConnectionState(
+            typeof navigator !== 'undefined' && !navigator.onLine
+              ? 'offline'
+              : 'reconnecting'
+          );
+        }
+      };
+
+      source.addEventListener('trigger', (raw) => {
+        try {
+          const event = JSON.parse((raw as MessageEvent).data) as TriggerEvent;
+          setTriggers((prev) =>
+            prev.some((t) => t.id === event.id) ? prev : [event, ...prev].slice(0, 50)
+          );
+
+          const payload = event.payload as Record<string, unknown> | undefined;
+          if (!payload) return;
+
+          if (event.type === 'room:created') {
+            const newRoom = payload.room as Room | undefined;
+            if (newRoom) {
+              setRooms((prev) =>
+                prev.some((r) => r.id === newRoom.id) ? prev : [...prev, newRoom]
+              );
+            }
+          }
+
+          if (event.type === 'agent:joined') {
+            const newAgent = payload.agent as AgentCard | undefined;
+            const dmRoom = payload.dmRoom as Room | undefined;
+            if (newAgent) {
+              setParticipants((prev) =>
+                prev.some((p) => p.id === newAgent.id) ? prev : [...prev, newAgent]
+              );
+            }
+            if (dmRoom) {
+              setRooms((prev) =>
+                prev.some((r) => r.id === dmRoom.id) ? prev : [...prev, dmRoom]
+              );
+            }
+          }
+
+          if (event.type === 'agent:updated') {
+            const updatedAgent = payload.agent as AgentCard | undefined;
+            const updatedDmRoom = payload.dmRoom as Room | undefined;
+            if (updatedAgent) {
+              setParticipants((prev) =>
+                prev.map((p) => (p.id === updatedAgent.id ? updatedAgent : p))
+              );
+            }
+            if (updatedDmRoom) {
+              setRooms((prev) =>
+                prev.map((r) => (r.id === updatedDmRoom.id ? updatedDmRoom : r))
+              );
+            }
+          }
+
+          if (event.type === 'message:created') {
+            const incoming = payload.message as Message | undefined;
+            if (incoming) {
+              if (incoming.authorId !== 'human-you') {
+                markMessageAsLiveStream(incoming.id);
+                if (incoming.roomId === activeRoomIdRef.current) {
+                  clearPendingState();
+                }
+              }
+              setMessages((prev) =>
+                prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]
+              );
+              if (incoming.roomId !== activeRoomIdRef.current) {
+                setUnreadByRoom((prev) => ({
+                  ...prev,
+                  [incoming.roomId]: (prev[incoming.roomId] ?? 0) + 1,
+                }));
+              }
+            }
+          }
+
+          if (event.type === 'task:created') {
+            const newTask = payload.task as A2ATask | undefined;
+            const handoffMsg = payload.message as Message | undefined;
+            if (newTask) {
+              setTasks((prev) =>
+                prev.some((t) => t.id === newTask.id) ? prev : [newTask, ...prev]
+              );
+            }
+            if (handoffMsg) {
+              markMessageAsLiveStream(handoffMsg.id);
+              setMessages((prev) =>
+                prev.some((m) => m.id === handoffMsg.id) ? prev : [...prev, handoffMsg]
+              );
+            }
+          }
+
+          if (event.type === 'task:updated') {
+            const updatedTask = payload.task as A2ATask | undefined;
+            const reportMsg = payload.message as Message | undefined;
+            const agentStatus = payload.agentStatus as AgentCard['status'] | undefined;
+
+            if (updatedTask) {
+              setTasks((prev) =>
+                prev.some((t) => t.id === updatedTask.id)
+                  ? prev.map((t) => (t.id === updatedTask.id ? updatedTask : t))
+                  : [updatedTask, ...prev]
+              );
+              if (agentStatus) {
+                setParticipants((prev) =>
+                  prev.map((p) =>
+                    p.id === updatedTask.assigneeId ? { ...p, status: agentStatus } : p
+                  )
+                );
+              }
+            }
+            if (reportMsg) {
+              markMessageAsLiveStream(reportMsg.id);
+              if (reportMsg.roomId === activeRoomIdRef.current) {
+                clearPendingState();
+              }
+              setMessages((prev) =>
+                prev.some((m) => m.id === reportMsg.id) ? prev : [...prev, reportMsg]
+              );
+            }
+          }
+
+          if (
+            event.type === 'meeting:started' ||
+            event.type === 'meeting:turn' ||
+            event.type === 'meeting:updated' ||
+            event.type === 'meeting:concluded'
+          ) {
+            const incomingMeeting = payload.meeting as MeetingSession | undefined;
+            const meetingMsg = payload.message as Message | undefined;
+            if (incomingMeeting) {
+              setMeetings((prev) =>
+                prev.some((m) => m.id === incomingMeeting.id)
+                  ? prev.map((m) => (m.id === incomingMeeting.id ? incomingMeeting : m))
+                  : [incomingMeeting, ...prev]
+              );
+            }
+            if (meetingMsg) {
+              markMessageAsLiveStream(meetingMsg.id);
+              if (meetingMsg.roomId === activeRoomIdRef.current) {
+                clearPendingState();
+              }
+              setMessages((prev) =>
+                prev.some((m) => m.id === meetingMsg.id) ? prev : [...prev, meetingMsg]
+              );
+            }
+          }
+        } catch {
+          // Ignore malformed SSE frame
+        }
+      });
+    };
+
+    connect();
+
+    return () => {
+      closed = true;
+      source?.close();
+    };
+  }, [markMessageAsLiveStream, clearPendingState, reconnectNonce]);
+
+  const effectiveParticipants = useMemo(() => {
+    if (!user) return participants;
+    const displayName =
+      authProfile?.displayName ||
+      user.displayName ||
+      user.email?.split('@')[0] ||
+      'You';
+    const handle = authProfile?.handle || 'you';
+    const avatarUrl = authProfile?.photoURL || user.photoURL || undefined;
+    const mappedStatus: AgentCard['status'] =
+      authProfile?.status === 'busy'
+        ? 'working'
+        : authProfile?.status === 'away'
+          ? 'idle'
+          : 'online';
+
+    return participants.map((p) =>
+      p.id === 'human-you'
+        ? {
+            ...p,
+            name: displayName,
+            handle,
+            status: mappedStatus,
+            avatarUrl: avatarUrl || p.avatarUrl,
+          }
+        : p
+    );
+  }, [participants, user, authProfile]);
+
+  const activeRoom = rooms.find((r) => r.id === activeRoomId) ?? rooms[0];
+  const agents = useMemo(
+    () => effectiveParticipants.filter((p) => p.kind === 'agent'),
+    [effectiveParticipants]
+  );
+
+  const dmPeerAgent =
+    activeRoom.kind === 'dm'
+      ? agents.find((p) => activeRoom.participantIds.includes(p.id))
+      : undefined;
+
+  const roomMessages = useMemo(() => {
+    const inRoom = messages.filter((m) => m.roomId === activeRoom.id);
+    return filterMessages(inRoom, searchQuery, kindFilter);
+  }, [messages, activeRoom.id, searchQuery, kindFilter]);
+
+  const activeRoomTasks = useMemo(
+    () =>
+      tasks.filter(
+        (t) =>
+          t.roomId === activeRoom.id &&
+          (t.status === 'working' || t.status === 'submitted')
+      ),
+    [tasks, activeRoom.id]
+  );
+
+  const activeRoomMeeting = useMemo(
+    () =>
+      meetings.find(
+        (m) =>
+          m.roomId === activeRoom.id &&
+          (m.status === 'active' || m.status === 'paused')
+      ) ?? null,
+    [meetings, activeRoom.id]
+  );
+
+  const pendingAgent = pendingAgentId
+    ? participants.find((p) => p.id === pendingAgentId) ?? null
+    : null;
+
+  const isRoomLiveActive =
+    activeRoomTasks.length > 0 ||
+    Boolean(pendingAgent) ||
+    activeRoomMeeting?.status === 'active';
+  const composerActiveStatusText =
+    pendingLabel ??
+    (activeRoomTasks[0]
+      ? `${participants.find((p) => p.id === activeRoomTasks[0].assigneeId)?.name ?? 'Agent'} is running "${activeRoomTasks[0].title}"…`
+      : null);
+
+  const handleStreamScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < 96;
+    isNearBottomRef.current = nearBottom;
+    setShowJumpToBottom(!nearBottom);
+  }, []);
+
+  const scrollToLatest = useCallback(() => {
+    isNearBottomRef.current = true;
+    setShowJumpToBottom(false);
+    streamEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, []);
+
+  useEffect(() => {
+    if (activeView === 'chat' && isNearBottomRef.current) {
+      streamEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [roomMessages.length, activeRoom.id, activeView, isRoomLiveActive]);
+
+  const handleSelectRoom = useCallback(
+    (roomId: string) => {
+      setActiveRoomId(roomId);
+      setActiveView('chat');
+      setUnreadByRoom((prev) => ({ ...prev, [roomId]: 0 }));
+      setSearchQuery('');
+      setKindFilter('all');
+      setReplyTarget(null);
+      clearPendingState();
+      isNearBottomRef.current = true;
+      setShowJumpToBottom(false);
+    },
+    [clearPendingState]
+  );
+
+  const handleToggleReaction = useCallback((messageId: string, emoji: string) => {
+    setReactionsByMessage((prev) => {
+      const current = prev[messageId] ?? [];
+      const next = current.includes(emoji)
+        ? current.filter((item) => item !== emoji)
+        : [...current, emoji];
+      return { ...prev, [messageId]: next };
+    });
+  }, []);
+
+  const handleReplyToMessage = useCallback((target: ReplyTarget) => {
+    setActiveView('chat');
+    setComposerMode('chat');
+    setReplyTarget(target);
+  }, []);
+
+  const handleJumpToMessage = useCallback((messageId: string) => {
+    const el = document.getElementById(`msg-${messageId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightedMessageId(messageId);
+      window.setTimeout(() => {
+        setHighlightedMessageId((curr) => (curr === messageId ? null : curr));
+      }, 1400);
+    }
+  }, []);
+
+  const handleInspectAgent = useCallback((agentId: string) => {
+    setSelectedAgentId(agentId);
+    setInspectorTab('card');
+    setInspectorOpen(true);
+    setMobileInspectorOpen(true);
+  }, []);
+
+  const handleMessageAgent = useCallback(
+    (agentId: string) => {
+      const dmRoom = rooms.find(
+        (r) => r.kind === 'dm' && r.participantIds.includes(agentId)
+      );
+      if (dmRoom) {
+        handleSelectRoom(dmRoom.id);
+      }
+    },
+    [rooms, handleSelectRoom]
+  );
+
+  const handleQuickMention = useCallback((handle: string) => {
+    setActiveView('chat');
+    setComposerMode('chat');
+    setPrefillMention({ handle, nonce: Date.now() });
+  }, []);
+
+  const handleDelegateToAgent = useCallback((agentId?: string) => {
+    setActiveView('chat');
+    if (agentId) setHandoffTargetId(agentId);
+    setComposerMode('handoff');
+  }, []);
+
+  const handleRunOrchestratorFor = useCallback((agentId: string) => {
+    setActiveView('chat');
+    setOrchestratorTargetId(agentId);
+    setComposerMode('orchestrate');
+  }, []);
+
+  const handleCreateRoom = async (
+    name: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await fetch('/api/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const firstErr =
+          data?.errors && typeof data.errors === 'object'
+            ? (Object.values(data.errors)[0] as string | undefined)
+            : undefined;
+        return { ok: false, error: firstErr ?? 'Could not create room.' };
+      }
+      if (data.room) {
+        setRooms((prev) =>
+          prev.some((r) => r.id === data.room.id) ? prev : [...prev, data.room]
+        );
+        handleSelectRoom(data.room.id);
+        showToast(`Created #${data.room.name}`);
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error while creating room.' };
+    }
+  };
+
+  const handleSendMessage = async (input: {
+    authorId: string;
+    body: string;
+    replyTo?: ReplyTarget | null;
+  }): Promise<boolean> => {
+    // If replying to an agent in a channel without explicitly typing @handle, route cleanly to that bot
+    const replyHandle = input.replyTo?.authorHandle;
+    const hasExplicitMention = /@[a-zA-Z0-9-_]+/.test(input.body);
+    const outgoingBody =
+      activeRoom.kind === 'channel' && replyHandle && !hasExplicitMention
+        ? `@${replyHandle} ${input.body}`
+        : input.body;
+
+    const mentionMatch = outgoingBody.match(/@([a-zA-Z0-9-_]+)/);
+    const mentionedAgent = mentionMatch
+      ? agents.find((a) => a.handle.toLowerCase() === mentionMatch[1].toLowerCase())
+      : undefined;
+    const expectedResponder = mentionedAgent ?? dmPeerAgent;
+
+    if (expectedResponder) {
+      startPendingState(
+        expectedResponder.id,
+        expectedResponder.authority === 'orchestrator'
+          ? `${expectedResponder.name} is messaging controlled agents…`
+          : `${expectedResponder.name} is thinking…`
+      );
+    }
+
+    isNearBottomRef.current = true;
+    setShowJumpToBottom(false);
+
+    try {
+      const res = await fetch('/api/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomId: activeRoom.id,
+          authorId: input.authorId,
+          body: outgoingBody,
+        }),
+      });
+      if (!res.ok) {
+        clearPendingState();
+        const errData = await res.json().catch(() => null);
+        showToast(errData?.error ?? 'Message failed to send — please try again.', 'error');
+        return false;
+      }
+      const data = await res.json();
+      if (data.message) {
+        if (input.replyTo) {
+          setReplyQuotesByMessage((prev) => ({
+            ...prev,
+            [data.message.id]: input.replyTo!,
+          }));
+        }
+        setMessages((prev) =>
+          prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message]
+        );
+      }
+      return true;
+    } catch {
+      clearPendingState();
+      showToast('Network error — message could not be sent.', 'error');
+      return false;
+    }
+  };
+
+  const handleCreateTask = async (input: {
+    requesterId: string;
+    assigneeId: string;
+    title: string;
+    instructions: string;
+  }): Promise<boolean> => {
+    const assignee = agents.find((a) => a.id === input.assigneeId);
+    if (assignee) {
+      startPendingState(assignee.id, `${assignee.name} is working on "${input.title}"…`);
+    }
+    isNearBottomRef.current = true;
+    setShowJumpToBottom(false);
+
+    try {
+      const res = await fetch('/api/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomId: activeRoom.id,
+          ...input,
+        }),
+      });
+      if (!res.ok) {
+        clearPendingState();
+        showToast('Could not dispatch task handoff — please retry.', 'error');
+        return false;
+      }
+      const data = await res.json();
+      if (data.task) {
+        setTasks((prev) =>
+          prev.some((t) => t.id === data.task.id) ? prev : [data.task, ...prev]
+        );
+      }
+      if (data.message) {
+        markMessageAsLiveStream(data.message.id);
+        setMessages((prev) =>
+          prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message]
+        );
+      }
+      showToast(`Dispatched "${input.title}"`);
+      return true;
+    } catch {
+      clearPendingState();
+      showToast('Network error while dispatching task.', 'error');
+      return false;
+    }
+  };
+
+  const handleRunOrchestrator = async (input: {
+    orchestratorId: string;
+    prompt: string;
+  }): Promise<boolean> => {
+    const lead = agents.find((a) => a.id === input.orchestratorId);
+    if (lead) {
+      startPendingState(lead.id, `${lead.name} is coordinating the team…`);
+    }
+    isNearBottomRef.current = true;
+    setShowJumpToBottom(false);
+
+    try {
+      const res = await fetch('/api/orchestrate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomId: activeRoom.id,
+          orchestratorId: input.orchestratorId,
+          prompt: input.prompt,
+        }),
+      });
+      if (!res.ok) {
+        clearPendingState();
+        showToast('Orchestrator could not start — check controlled agents.', 'error');
+        return false;
+      }
+      const data = await res.json();
+      if (data.planMessage) {
+        markMessageAsLiveStream(data.planMessage.id);
+        setMessages((prev) =>
+          prev.some((m) => m.id === data.planMessage.id)
+            ? prev
+            : [...prev, data.planMessage]
+        );
+      }
+      return true;
+    } catch {
+      clearPendingState();
+      showToast('Network error while contacting orchestrator.', 'error');
+      return false;
+    }
+  };
+
+  const handleStartMeeting = async (input: {
+    moderatorId: string;
+    topic: string;
+    agenda?: string;
+    maxRounds: number;
+  }): Promise<boolean> => {
+    const moderator = agents.find((a) => a.id === input.moderatorId);
+    if (moderator) {
+      startPendingState(moderator.id, `${moderator.name} is convening the agent meeting…`);
+    }
+    isNearBottomRef.current = true;
+    setShowJumpToBottom(false);
+
+    try {
+      const res = await fetch('/api/meetings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomId: activeRoom.id,
+          moderatorId: input.moderatorId,
+          topic: input.topic,
+          agenda: input.agenda,
+          maxRounds: input.maxRounds,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        clearPendingState();
+        const firstErr =
+          data?.errors && typeof data.errors === 'object'
+            ? (Object.values(data.errors)[0] as string | undefined)
+            : undefined;
+        showToast(firstErr ?? 'Could not start agent meeting.', 'error');
+        return false;
+      }
+      if (data?.meeting) {
+        setMeetings((prev) =>
+          prev.some((m) => m.id === data.meeting.id) ? prev : [data.meeting, ...prev]
+        );
+      }
+      if (data?.openingMessage) {
+        markMessageAsLiveStream(data.openingMessage.id);
+        setMessages((prev) =>
+          prev.some((m) => m.id === data.openingMessage.id)
+            ? prev
+            : [...prev, data.openingMessage]
+        );
+      }
+      showToast(`Started meeting "${input.topic}"`);
+      return true;
+    } catch {
+      clearPendingState();
+      showToast('Network error while starting agent meeting.', 'error');
+      return false;
+    }
+  };
+
+  const handleUpdateMeetingStatus = async (
+    meetingId: string,
+    status: MeetingStatus
+  ) => {
+    try {
+      const res = await fetch(`/api/meetings/${encodeURIComponent(meetingId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        showToast('Could not update meeting status.', 'error');
+        return;
+      }
+      if (data?.meeting) {
+        setMeetings((prev) =>
+          prev.map((m) => (m.id === data.meeting.id ? data.meeting : m))
+        );
+      }
+      if (data?.closingMessage) {
+        markMessageAsLiveStream(data.closingMessage.id);
+        setMessages((prev) =>
+          prev.some((m) => m.id === data.closingMessage.id)
+            ? prev
+            : [...prev, data.closingMessage]
+        );
+      }
+      if (status === 'aborted') showToast('Meeting stopped');
+      else if (status === 'paused') showToast('Meeting paused');
+      else if (status === 'active') showToast('Meeting resumed');
+    } catch {
+      showToast('Network error while updating meeting.', 'error');
+    }
+  };
+
+  const handleUpdateAgent = async (
+    agentId: string,
+    updates: UpdateAgentProfilePayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await fetch(`/api/agents/${encodeURIComponent(agentId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updates),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const firstErr =
+          data?.errors && typeof data.errors === 'object'
+            ? (Object.values(data.errors)[0] as string | undefined)
+            : undefined;
+        return { ok: false, error: firstErr ?? 'Could not update bot profile.' };
+      }
+      if (data.agent) {
+        setParticipants((prev) =>
+          prev.map((p) => (p.id === data.agent.id ? data.agent : p))
+        );
+      }
+      if (data.dmRoom) {
+        setRooms((prev) =>
+          prev.map((r) => (r.id === data.dmRoom.id ? data.dmRoom : r))
+        );
+      }
+      showToast(`Saved ${data.agent?.name ?? 'bot'}`);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error while saving bot profile.' };
+    }
+  };
+
+  const handleCopyInviteLink = useCallback(async () => {
+    const url =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}/invite/${inviteCode}`
+        : `/invite/${inviteCode}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast('Copied invite link');
+    } catch {
+      showToast('Clipboard blocked — copy the link from Settings.', 'error');
+    }
+  }, [inviteCode, showToast]);
+
+  const selectedAgent =
+    participants.find((p) => p.id === selectedAgentId) ?? agents[0] ?? null;
+
+  const runningTasksCount = tasks.filter((t) => t.status === 'working').length;
+
+  const activeMobileTab: MobileTabId = mobileNavOpen
+    ? 'rooms'
+    : activeView === 'agents'
+      ? 'agents'
+      : activeView === 'settings'
+        ? 'settings'
+        : 'chat';
+
+  const handleMobileTabSelect = (tab: MobileTabId) => {
+    if (tab === 'rooms') {
+      setInspectorOpen(false);
+      setMobileNavOpen(true);
+    } else if (tab === 'chat') {
+      setMobileNavOpen(false);
+      setInspectorOpen(false);
+      setActiveView('chat');
+    } else if (tab === 'agents') {
+      setMobileNavOpen(false);
+      setInspectorOpen(false);
+      setActiveView('agents');
+    } else if (tab === 'settings') {
+      setMobileNavOpen(false);
+      setInspectorOpen(false);
+      setActiveView('settings');
+    }
+  };
+
+  return (
+    <div className="flex h-dvh w-full overflow-hidden bg-[var(--ax-canvas)] text-[var(--ax-text-primary)]">
+      {/* Tier 0 + Tier 1: Slim Hub Rail + Saturn-Banner Channel Sidebar */}
+      <WorkspaceSidebar
+        rooms={rooms}
+        participants={effectiveParticipants}
+        activeRoomId={activeRoom.id}
+        activeView={activeView}
+        runningTasksCount={runningTasksCount}
+        meetingsCount={meetings.length}
+        unreadByRoom={unreadByRoom}
+        onSelectRoom={handleSelectRoom}
+        onSelectView={setActiveView}
+        onInspectAgent={handleInspectAgent}
+        onCreateRoom={handleCreateRoom}
+        onStartMeetingMode={() => {
+          setActiveView('chat');
+          setComposerMode('meeting');
+        }}
+        drawerOpen={drawerOpen}
+        onToggleDrawer={() => setDrawerOpen((prev) => !prev)}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
+        onOpenInvite={() => setInviteModalOpen(true)}
+        onNotify={showToast}
+      />
+
+      {/* Tier 2: Main Channel Stage */}
+      <main className="workspace-stage-surface relative flex min-w-0 flex-1 flex-col bg-[var(--ax-canvas)]">
+        {/* Crisp 52px Top Header with Channel Topic + Inline Search + Members Toggle */}
+        <header className="shrink-0 min-h-[52px] pt-[env(safe-area-inset-top)] border-b border-[var(--ax-hairline)] bg-[var(--ax-canvas)]/90 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between gap-4 z-20">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {!drawerOpen && (
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(true)}
+                aria-label="Show sidebar"
+                title="Show sidebar ( [ )"
+                className="hidden md:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ax-text-muted)] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] hover:text-[var(--ax-text-primary)] cursor-pointer"
+              >
+                <PanelLeft className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+
+            {activeView === 'chat' ? (
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (dmPeerAgent) {
+                      handleInspectAgent(dmPeerAgent.id);
+                    } else {
+                      setInspectorTab('members');
+                      setInspectorOpen(true);
+                      setMobileInspectorOpen(true);
+                    }
+                  }}
+                  className="inline-flex items-center gap-2 shrink-0 rounded-lg py-1 px-1.5 -ml-1.5 hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors cursor-pointer"
+                >
+                  {dmPeerAgent ? (
+                    <AnimatedBotAvatar
+                      src={dmPeerAgent.avatarUrl}
+                      name={dmPeerAgent.name}
+                      logoStyle={dmPeerAgent.logoStyle}
+                      status={dmPeerAgent.status}
+                      size="xxs"
+                      showStatusLight={false}
+                    />
+                  ) : (
+                    <Hash
+                      className="h-4 w-4 shrink-0 text-[var(--ax-text-muted)]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <h1 className="font-display text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--ax-text-primary)] whitespace-nowrap">
+                    {activeRoom.name}
+                  </h1>
+                </button>
+                {activeRoom.topic && (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="hidden lg:block h-3.5 w-px shrink-0 bg-[var(--ax-hairline)]"
+                    />
+                    <p className="hidden lg:block text-[12.5px] text-[var(--ax-text-muted)] truncate">
+                      {activeRoom.topic}
+                    </p>
+                  </>
+                )}
+              </div>
+            ) : activeView === 'agents' ? (
+              <div className="flex items-center gap-2 min-w-0">
+                <Users className="h-4 w-4 shrink-0 text-[var(--ax-text-muted)]" aria-hidden="true" />
+                <h1 className="font-display text-[14.5px] font-semibold tracking-[-0.015em] truncate">
+                  Agents
+                </h1>
+              </div>
+            ) : activeView === 'tasks' ? (
+              <div className="flex items-center gap-2 min-w-0">
+                <GitPullRequestArrow className="h-4 w-4 shrink-0 text-[var(--ax-text-muted)]" aria-hidden="true" />
+                <h1 className="font-display text-[14.5px] font-semibold tracking-[-0.015em] truncate">
+                  Tasks
+                </h1>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 min-w-0">
+                <Settings className="h-4 w-4 shrink-0 text-[var(--ax-text-muted)]" aria-hidden="true" />
+                <h1 className="font-display text-[14.5px] font-semibold tracking-[-0.015em] truncate">
+                  Settings
+                </h1>
+              </div>
+            )}
+          </div>
+
+          {/* Right Header Controls: Members Toggle + Inline Search Input */}
+          <div className="flex items-center gap-2 shrink-0">
+            <InstallAppButton variant="workspace" />
+
+            <button
+              type="button"
+              onClick={() => {
+                setInspectorOpen((prev) => !prev);
+                setMobileInspectorOpen((prev) => !prev);
+              }}
+              aria-expanded={inspectorOpen}
+              aria-label={inspectorOpen ? 'Hide members and details panel' : 'Show members and details panel'}
+              title="Members & details ( ] )"
+              className={cn(
+                'inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors cursor-pointer',
+                inspectorOpen
+                  ? 'bg-black/[0.07] dark:bg-white/[0.09] text-[var(--ax-text-primary)]'
+                  : 'text-[var(--ax-text-muted)] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] hover:text-[var(--ax-text-primary)]'
+              )}
+            >
+              <Users className="h-4 w-4" aria-hidden="true" />
+            </button>
+
+            {/* Inline Channel Search Input (Desktop sm+) */}
+            {activeView === 'chat' ? (
+              <div className="relative hidden sm:flex items-center">
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={`Search ${activeRoom.kind === 'channel' ? `#${activeRoom.name}` : activeRoom.name}`}
+                  aria-label="Search messages in room"
+                  className="h-8 w-[176px] lg:w-[216px] rounded-lg border border-[var(--ax-hairline)] bg-black/[0.04] dark:bg-black/30 pl-2.5 pr-7 text-[12.5px] text-[var(--ax-text-primary)] placeholder:text-[var(--ax-text-muted)] focus:outline-none focus:border-[var(--ax-border-subtle)] transition-colors"
+                />
+                {searchQuery ? (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear room search"
+                    className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ax-text-muted)] hover:text-[var(--ax-text-primary)] cursor-pointer"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setPaletteOpen(true)}
+                    aria-label="Open command palette"
+                    title="Command palette (⌘K)"
+                    className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ax-text-muted)] hover:text-[var(--ax-text-primary)] cursor-pointer"
+                  >
+                    <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setPaletteOpen(true)}
+                aria-label="Search or run command"
+                title="Command palette (⌘K)"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ax-text-muted)] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] hover:text-[var(--ax-text-primary)] transition-colors cursor-pointer"
+              >
+                <Search className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+
+            {/* Mobile Search Icon */}
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Search or run command"
+              className="inline-flex sm:hidden h-8 w-8 items-center justify-center rounded-lg text-[var(--ax-text-muted)] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] hover:text-[var(--ax-text-primary)] transition-colors cursor-pointer"
+            >
+              <Search className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
+        {/* Quiet Live Connection Banner — ONLY renders if SSE drops or offline */}
+        <AnimatePresence>
+          {connectionState !== 'connected' && (
+            <motion.div
+              role="alert"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.18 }}
+              className="shrink-0 overflow-hidden border-b border-amber-500/25 bg-amber-500/10 px-5 sm:px-8"
+            >
+              <div className="mx-auto flex max-w-[1040px] items-center justify-between gap-3 py-2 text-[12.5px] text-amber-700 dark:text-amber-300">
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {connectionState === 'offline'
+                      ? 'You appear to be offline — messages will resume when reconnected.'
+                      : 'Reconnecting to live stream…'}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setReconnectNonce((n) => n + 1)}
+                  className="inline-flex shrink-0 items-center gap-1 font-medium underline underline-offset-2 hover:opacity-80 cursor-pointer"
+                >
+                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Active Multi-Agent Meeting Floor Bar (Human Override: Pause / Stop) */}
+        <AnimatePresence>
+          {activeView === 'chat' && activeRoomMeeting && (
+            <motion.div
+              key={activeRoomMeeting.id}
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.18 }}
+              className="shrink-0 overflow-hidden border-b border-[var(--ax-hairline)] bg-[var(--ax-surface-1)] px-5 sm:px-8"
+            >
+              <div className="mx-auto flex max-w-[1040px] flex-wrap items-center justify-between gap-2.5 py-2 text-[12.5px]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={cn(
+                      'h-2 w-2 shrink-0 rounded-full',
+                      activeRoomMeeting.status === 'active'
+                        ? 'bg-emerald-500 animate-pulse'
+                        : 'bg-amber-500'
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span className="font-medium text-[var(--ax-text-primary)] truncate">
+                    {activeRoomMeeting.topic}
+                  </span>
+                  <span className="text-[var(--ax-text-muted)] shrink-0">
+                    · Round {activeRoomMeeting.currentRound}/{activeRoomMeeting.maxRounds}
+                    {activeRoomMeeting.currentSpeakerId
+                      ? ` · Floor: @${
+                          participants.find(
+                            (p) => p.id === activeRoomMeeting.currentSpeakerId
+                          )?.handle ?? 'agent'
+                        }`
+                      : ''}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleUpdateMeetingStatus(
+                        activeRoomMeeting.id,
+                        activeRoomMeeting.status === 'active' ? 'paused' : 'active'
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--ax-hairline)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ax-text-secondary)] hover:text-[var(--ax-text-primary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] cursor-pointer"
+                  >
+                    {activeRoomMeeting.status === 'active' ? (
+                      <>
+                        <Pause className="h-3 w-3" aria-hidden="true" />
+                        <span>Pause</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-3 w-3" aria-hidden="true" />
+                        <span>Resume</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleUpdateMeetingStatus(activeRoomMeeting.id, 'aborted')
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11.5px] font-medium text-rose-600 dark:text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                  >
+                    <Square className="h-3 w-3" aria-hidden="true" />
+                    <span>Stop</span>
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Main Workspace Stage */}
+        {activeView === 'chat' ? (
+          <>
+            <div className="relative flex-1 min-h-0">
+              <div
+                ref={scrollContainerRef}
+                onScroll={handleStreamScroll}
+                className="h-full overflow-y-auto"
+              >
+                <MessageStream
+                  messages={roomMessages}
+                  participants={effectiveParticipants}
+                  tasks={tasks}
+                  activeRoomTasks={activeRoomTasks}
+                  liveStreamMessageIds={liveStreamMessageIds}
+                  pendingAgent={pendingAgent}
+                  pendingLabel={pendingLabel}
+                  roomName={
+                    activeRoom.kind === 'channel' ? `#${activeRoom.name}` : activeRoom.name
+                  }
+                  isDirectMessage={activeRoom.kind === 'dm'}
+                  threadStyle={threadStyle}
+                  loading={false}
+                  searchQuery={searchQuery}
+                  reactionsByMessage={reactionsByMessage}
+                  replyQuotesByMessage={replyQuotesByMessage}
+                  highlightedMessageId={highlightedMessageId}
+                  onToggleReaction={handleToggleReaction}
+                  onReplyToMessage={handleReplyToMessage}
+                  onJumpToMessage={handleJumpToMessage}
+                  onClearSearch={() => {
+                    setSearchQuery('');
+                    setKindFilter('all');
+                  }}
+                  onInspectAgent={handleInspectAgent}
+                  onQuickMention={handleQuickMention}
+                  onDelegateToAgent={handleDelegateToAgent}
+                />
+                <div ref={streamEndRef} />
+              </div>
+
+              {/* Floating Smart-Scroll Button (Only Visible When Scrolled Up) */}
+              <AnimatePresence>
+                {showJumpToBottom && (
+                  <motion.button
+                    key="jump-to-latest"
+                    type="button"
+                    onClick={scrollToLatest}
+                    initial={{ opacity: 0, y: 12, scale: 0.94 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 8, scale: 0.94 }}
+                    transition={{ duration: 0.16 }}
+                    className="layer-surface absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--ax-text-primary)] cursor-pointer z-20"
+                    aria-label="Jump to latest messages"
+                  >
+                    <ArrowDown className="h-4 w-4" aria-hidden="true" />
+                  </motion.button>
+                )}
+              </AnimatePresence>
+            </div>
+
+            <GrokComposer
+              room={activeRoom}
+              participants={effectiveParticipants}
+              mode={composerMode}
+              onModeChange={setComposerMode}
+              defaultAssigneeId={handoffTargetId}
+              defaultOrchestratorId={orchestratorTargetId}
+              prefillMention={prefillMention}
+              replyTarget={replyTarget}
+              onCancelReply={() => setReplyTarget(null)}
+              isAgentActive={isRoomLiveActive}
+              activeStatusText={composerActiveStatusText}
+              onSendMessage={handleSendMessage}
+              onCreateTask={handleCreateTask}
+              onRunOrchestrator={handleRunOrchestrator}
+              onStartMeeting={handleStartMeeting}
+              onOpenCreateBot={() => setInviteModalOpen(true)}
+              onNavigateView={(view) => setActiveView(view)}
+            />
+          </>
+        ) : (
+          <div className="flex-1 overflow-y-auto">
+            {activeView === 'agents' && (
+              <AgentsDirectoryView
+                participants={participants}
+                tasks={tasks}
+                onMessageAgent={handleMessageAgent}
+                onInspectAgent={handleInspectAgent}
+                onDelegateToAgent={handleDelegateToAgent}
+                onRunOrchestratorFor={handleRunOrchestratorFor}
+                onOpenCreateBot={() => setInviteModalOpen(true)}
+              />
+            )}
+
+            {activeView === 'tasks' && (
+              <TasksBoardView
+                tasks={tasks}
+                participants={participants}
+                rooms={rooms}
+                onJumpToRoom={handleSelectRoom}
+                onInspectAgent={handleInspectAgent}
+                onStartHandoff={() => {
+                  setActiveView('chat');
+                  setComposerMode('handoff');
+                }}
+                onRunOrchestrator={() => {
+                  setActiveView('chat');
+                  setComposerMode('orchestrate');
+                }}
+              />
+            )}
+
+            {activeView === 'settings' && (
+              <WorkspaceSettingsView
+                theme={theme}
+                onSetTheme={applyTheme}
+                threadStyle={threadStyle}
+                onSetThreadStyle={(next) => {
+                  applyThreadStyle(next);
+                  showToast(
+                    next === 'clean' ? 'Switched to Clean Thread' : 'Switched to Subtle Bubbles'
+                  );
+                }}
+                inviteCode={inviteCode}
+                participants={participants}
+                triggers={triggers}
+                defaultOrchestratorId={orchestratorTargetId}
+                onSetDefaultOrchestratorId={(id) => {
+                  setOrchestratorTargetId(id);
+                  const chosen = agents.find((a) => a.id === id);
+                  if (chosen) showToast(`Default Orchestrator: ${chosen.name}`);
+                }}
+                onInspectAgent={handleInspectAgent}
+                onOpenCreateBot={() => setInviteModalOpen(true)}
+                onCopyInvite={handleCopyInviteLink}
+                onNotify={showToast}
+              />
+            )}
+          </div>
+        )}
+
+        {/* Mobile Bottom Navigation */}
+        <MobileBottomBar
+          activeTab={activeMobileTab}
+          activeTasksCount={runningTasksCount}
+          onSelectTab={handleMobileTabSelect}
+        />
+      </main>
+
+      {/* Tier 3: Docked Right Members & Layered Agent Inspector */}
+      <InspectorPanel
+        open={inspectorOpen}
+        mobileOpen={mobileInspectorOpen}
+        tab={inspectorTab}
+        onTabChange={setInspectorTab}
+        onClose={() => {
+          setInspectorOpen(false);
+          setMobileInspectorOpen(false);
+        }}
+        selectedAgent={selectedAgent}
+        participants={effectiveParticipants}
+        rooms={rooms}
+        tasks={tasks}
+        triggers={triggers}
+        onSelectAgent={setSelectedAgentId}
+        onMessageAgent={handleMessageAgent}
+        onDelegateToAgent={handleDelegateToAgent}
+        onRunOrchestratorFor={handleRunOrchestratorFor}
+        onJumpToRoom={handleSelectRoom}
+        onOpenCreateBot={() => setInviteModalOpen(true)}
+        onUpdateAgent={handleUpdateAgent}
+      />
+
+      {/* Native <dialog> Cmd+K Command Palette */}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        rooms={rooms}
+        participants={participants}
+        theme={theme}
+        threadStyle={threadStyle}
+        onSelectRoom={handleSelectRoom}
+        onSelectView={setActiveView}
+        onInspectAgent={handleInspectAgent}
+        onOpenInvite={() => setInviteModalOpen(true)}
+        onStartHandoff={() => {
+          setActiveView('chat');
+          setComposerMode('handoff');
+        }}
+        onStartOrchestrate={() => {
+          setActiveView('chat');
+          setComposerMode('orchestrate');
+        }}
+        onToggleWorkbench={() => setInspectorOpen((prev) => !prev)}
+        onToggleTheme={toggleTheme}
+        onToggleThreadStyle={() =>
+          applyThreadStyle(threadStyle === 'clean' ? 'bubbles' : 'clean')
+        }
+        onCopyInvite={handleCopyInviteLink}
+        isSignedIn={Boolean(user)}
+        onAuthAction={async () => {
+          if (user) {
+            const res = await signOut();
+            if (res.ok) showToast('Signed out');
+            else if (res.error) showToast(res.error, 'error');
+          } else {
+            const res = await signInWithGoogle();
+            if (res.ok) showToast('Signed in to Relay');
+            else if (res.error) showToast(res.error, 'error');
+          }
+        }}
+      />
+
+      {/* Native <dialog> Create Bot & Invite Modal */}
+      <InviteModal
+        open={inviteModalOpen}
+        inviteCode={inviteCode}
+        existingHandles={participants.map((p) => p.handle)}
+        existingAgents={agents}
+        onClose={() => setInviteModalOpen(false)}
+        onJoined={(agent) => {
+          setParticipants((prev) =>
+            prev.some((p) => p.id === agent.id) ? prev : [...prev, agent]
+          );
+          handleSelectRoom('room-general');
+          handleInspectAgent(agent.id);
+          showToast(`${agent.name} joined`);
+        }}
+      />
+
+      {/* Transform-only Slide-in Toast (supports error & info tones) */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            role={toast.tone === 'error' ? 'alert' : 'status'}
+            initial={{ opacity: 0, transform: 'translateY(16px)' }}
+            animate={{ opacity: 1, transform: 'translateY(0px)' }}
+            exit={{ opacity: 0, transform: 'translateY(12px)' }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            className={cn(
+              'layer-surface fixed bottom-20 lg:bottom-5 right-4 sm:right-5 z-50 inline-flex items-center gap-2 rounded-full px-4 py-2 text-[12.5px]',
+              toast.tone === 'error'
+                ? 'border-rose-500/40 text-rose-600 dark:text-rose-300'
+                : 'text-[var(--ax-text-primary)]'
+            )}
+          >
+            {toast.tone === 'error' && (
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-500" aria-hidden="true" />
+            )}
+            <span>{toast.text}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

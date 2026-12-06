@@ -3,7 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { SearchX } from 'lucide-react';
-import type { A2ATask, AgentCard, Message } from '@/lib/a2a-types';
+import type { A2ATask, AgentCard, Message, RoomListenMode } from '@/lib/a2a-types';
 import {
   AstryxBubbleRow,
   DateDivider,
@@ -24,6 +24,7 @@ interface MessageStreamProps {
   pendingLabel?: string | null;
   roomName: string;
   isDirectMessage?: boolean;
+  listenMode?: RoomListenMode;
   threadStyle?: ThreadStyle;
   loading?: boolean;
   searchQuery: string;
@@ -49,6 +50,7 @@ export function MessageStream({
   pendingLabel,
   roomName,
   isDirectMessage = false,
+  listenMode = 'smart',
   threadStyle = 'clean',
   loading = false,
   searchQuery,
@@ -132,8 +134,12 @@ export function MessageStream({
           </h2>
           <p className="mt-1 font-chat text-[14.5px] leading-relaxed text-[var(--ax-text-secondary)]">
             {isDirectMessage
-              ? `Direct A2A channel with ${roomName}. Messages trigger live execution and MCP handoffs.`
-              : `Start of the ${roomName} channel. Mention @codex to coordinate or convene a meeting, or tag any connected agent directly.`}
+              ? `Direct A2A channel with ${roomName}. Every message goes straight to this agent — no @mention needed.`
+              : listenMode === 'mention'
+                ? `Start of the ${roomName} channel. Mention-only mode — tag @handle, @everyone, or reply to a bot to wake it.`
+                : listenMode === 'open'
+                  ? `Start of the ${roomName} channel. All bots listen (up to 3 relevant replies per prompt; casual chatter ignored).`
+                  : `Start of the ${roomName} channel. Smart Listen is on — drop a plan, call a bot by name, or tag @codex anytime without bot spam.`}
           </p>
         </div>
       )}

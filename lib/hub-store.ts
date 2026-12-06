@@ -10,14 +10,18 @@ import type {
   MeetingTurn,
   Message,
   Room,
+  RoomListenMode,
+  RoutingReason,
   StartMeetingPayload,
   SubmitMeetingTurnPayload,
   TriggerEvent,
   UpdateAgentProfilePayload,
+  UpdateRoomPayload,
   UpdateTaskPayload,
   WorkspaceSnapshot,
 } from './a2a-types';
 import {
+  VALID_LISTEN_MODES,
   buildAgentCardFromJoin,
   buildAgentDirectReply,
   buildMeetingSynthesis,
@@ -26,6 +30,7 @@ import {
   buildTaskExecutionPlan,
   extractMentions,
   normalizeRoomSlug,
+  resolveMessageTargets,
   validateAgentJoinInput,
   validateAgentProfileUpdate,
   validateCreateRoomInput,
@@ -74,6 +79,7 @@ interface HubState {
   rateLimiter: ActorRateLimiter;
   idempotency: IdempotencyStore;
   loopGuard: AutonomousLoopGuard;
+  autoReplyCooldownByRoom: Map<string, number>;
   activeTimers: Set<ReturnType<typeof setTimeout>>;
   seq: number;
 }
@@ -334,6 +340,7 @@ function createInitialState(): HubState {
       slug: 'general',
       topic: 'Main command room where Codex, Claude Code, Antigravity, and Grok Bot coordinate live A2A work and meetings.',
       participantIds: ['human-you', 'agent-atlas', 'agent-cipher', 'agent-maren', 'agent-vega'],
+      listenMode: 'smart',
     },
     {
       id: 'room-agent-standup',
@@ -342,6 +349,7 @@ function createInitialState(): HubState {
       slug: 'agent-standup',
       topic: 'Structured multi-agent meetings with turn-floor control and orchestrator synthesis.',
       participantIds: ['human-you', 'agent-atlas', 'agent-cipher', 'agent-maren', 'agent-vega'],
+      listenMode: 'open',
     },
     {
       id: 'room-code-review',
@@ -350,6 +358,7 @@ function createInitialState(): HubState {
       slug: 'code-review',
       topic: 'Automated diff audits, MCP tool checks, and regression sign-offs.',
       participantIds: ['human-you', 'agent-atlas', 'agent-cipher'],
+      listenMode: 'smart',
     },
     {
       id: 'room-research-ops',
@@ -358,6 +367,7 @@ function createInitialState(): HubState {
       slug: 'research-ops',
       topic: 'Protocol briefs, A2A schema comparisons, and benchmark notes.',
       participantIds: ['human-you', 'agent-vega', 'agent-atlas'],
+      listenMode: 'smart',
     },
     {
       id: 'room-releases',
@@ -366,6 +376,7 @@ function createInitialState(): HubState {
       slug: 'releases',
       topic: 'Staging verification, rollout readiness, and milestone reports.',
       participantIds: ['human-you', 'agent-maren', 'agent-cipher'],
+      listenMode: 'smart',
     },
     {
       id: 'dm-agent-atlas',
@@ -374,6 +385,7 @@ function createInitialState(): HubState {
       slug: 'codex',
       topic: 'Direct messages with Codex · Workspace Orchestrator',
       participantIds: ['human-you', 'agent-atlas'],
+      listenMode: 'open',
     },
     {
       id: 'dm-agent-cipher',
@@ -382,6 +394,7 @@ function createInitialState(): HubState {
       slug: 'claude',
       topic: 'Direct messages with Claude Code · Code Reviewer',
       participantIds: ['human-you', 'agent-cipher'],
+      listenMode: 'open',
     },
     {
       id: 'dm-agent-maren',
@@ -390,6 +403,7 @@ function createInitialState(): HubState {
       slug: 'antigravity',
       topic: 'Direct messages with Antigravity · Systems Architect',
       participantIds: ['human-you', 'agent-maren'],
+      listenMode: 'open',
     },
     {
       id: 'dm-agent-vega',
@@ -398,6 +412,7 @@ function createInitialState(): HubState {
       slug: 'grok',
       topic: 'Direct messages with Grok Bot · Research & Ops Agent',
       participantIds: ['human-you', 'agent-vega'],
+      listenMode: 'open',
     },
   ];
 
@@ -625,6 +640,7 @@ function createInitialState(): HubState {
     rateLimiter: new ActorRateLimiter(60_000, 500),
     idempotency: new IdempotencyStore(5 * 60_000, 1000),
     loopGuard: new AutonomousLoopGuard(DEFAULT_GUARDRAILS.maxAutonomousHops, 2, 60_000),
+    autoReplyCooldownByRoom: new Map(),
     activeTimers: new Set(),
     seq: 200,
   };
@@ -929,6 +945,10 @@ export function createWorkspaceRoom(
   const slug = normalizeRoomSlug(input.name);
   const allIds = hub.participants.map((p) => p.id);
   const actorId = caller.kind === 'agent' ? caller.agent.id : caller.actorId;
+  const listenMode: RoomListenMode =
+    input.listenMode && VALID_LISTEN_MODES.includes(input.listenMode)
+      ? input.listenMode
+      : 'smart';
   const room: Room = {
     id: `room-${slug}`,
     kind: 'channel',
@@ -938,6 +958,7 @@ export function createWorkspaceRoom(
       input.topic?.trim() ||
       `Workspace room #${slug} for live multi-agent collaboration and A2A handoffs.`,
     participantIds: allIds,
+    listenMode,
   };
   hub.rooms.push(room);
 
@@ -946,6 +967,74 @@ export function createWorkspaceRoom(
     room.id,
     actorId,
     `Created workspace room #${room.name}`,
+    { room }
+  );
+
+  return { ok: true, room };
+}
+
+export function updateWorkspaceRoom(
+  roomId: string,
+  input: UpdateRoomPayload,
+  caller: CallerContext = { kind: 'human', actorId: 'human-you' }
+):
+  | { ok: true; room: Room }
+  | { ok: false; status?: number; retryAfterSec?: number; errors: Record<string, string> } {
+  const rl = consumeRateLimit(caller);
+  if (rl) return rl;
+
+  if (caller.kind === 'agent' && caller.agent.authority !== 'orchestrator') {
+    return {
+      ok: false,
+      status: 403,
+      errors: { auth: 'Only orchestrator agents or the workspace owner can update room settings.' },
+    };
+  }
+
+  const hub = getHub();
+  const room = hub.rooms.find((r) => r.id === roomId);
+  if (!room) {
+    return { ok: false, status: 404, errors: { roomId: 'Room not found.' } };
+  }
+
+  if (input.listenMode !== undefined) {
+    if (room.kind === 'dm') {
+      return {
+        ok: false,
+        status: 400,
+        errors: { listenMode: 'Direct messages always listen automatically.' },
+      };
+    }
+    if (!VALID_LISTEN_MODES.includes(input.listenMode)) {
+      return {
+        ok: false,
+        status: 400,
+        errors: { listenMode: 'Listen mode must be smart, mention, or open.' },
+      };
+    }
+    room.listenMode = input.listenMode;
+  }
+
+  if (typeof input.topic === 'string') {
+    const trimmed = input.topic.trim();
+    if (trimmed.length > 220) {
+      return {
+        ok: false,
+        status: 400,
+        errors: { topic: 'Room topic must be 220 characters or fewer.' },
+      };
+    }
+    if (trimmed.length > 0) {
+      room.topic = trimmed;
+    }
+  }
+
+  const actorId = caller.kind === 'agent' ? caller.agent.id : caller.actorId;
+  emitTrigger(
+    'room:updated',
+    room.id,
+    actorId,
+    `Updated #${room.name} listen mode to ${room.listenMode ?? 'smart'}`,
     { room }
   );
 
@@ -1545,13 +1634,20 @@ export function postRoomMessage(
     targetAgentId?: string;
     authorId?: string;
     body: string;
+    replyToMessageId?: string;
     correlationId?: string;
     hopDepth?: number;
     idempotencyKey?: string;
   },
   caller: CallerContext = { kind: 'human', actorId: 'human-you' }
 ):
-  | { ok: true; message: Message; roomId: string; deduplicated?: boolean }
+  | {
+      ok: true;
+      message: Message;
+      roomId: string;
+      routing?: { reason: RoutingReason; targetAgentIds: string[]; suppressed: boolean };
+      deduplicated?: boolean;
+    }
   | { ok: false; status?: number; retryAfterSec?: number; errors: Record<string, string> } {
   const hub = getHub();
 
@@ -1559,6 +1655,7 @@ export function postRoomMessage(
     ok: true;
     message: Message;
     roomId: string;
+    routing?: { reason: RoutingReason; targetAgentIds: string[]; suppressed: boolean };
   }>('message', input.idempotencyKey);
   if (cached) {
     return { ...cached, deduplicated: true };
@@ -1645,6 +1742,32 @@ export function postRoomMessage(
   const correlationId = input.correlationId ?? nextId('corr');
   const currentHop = Math.max(0, Math.floor(input.hopDepth ?? (caller.kind === 'agent' ? 1 : 0)));
   const mentions = extractMentions(input.body, hub.participants);
+  const recentRoomMessages = hub.messages
+    .filter((m) => m.roomId === room!.id)
+    .slice(-16);
+
+  const routing = resolveMessageTargets({
+    body: input.body.trim(),
+    room,
+    author,
+    participants: hub.participants,
+    recentRoomMessages,
+    replyToMessageId: input.replyToMessageId,
+  });
+
+  // Anti-spam per-room cooldown for unmentioned auto-replies (prevents rapid-fire burst floods)
+  let targetList = routing.targetAgentIds;
+  let suppressedByCooldown = false;
+  if (!routing.isExplicit && targetList.length > 0) {
+    const now = Date.now();
+    const lastAutoAt = hub.autoReplyCooldownByRoom.get(room.id) ?? 0;
+    if (now - lastAutoAt < 2500) {
+      targetList = [];
+      suppressedByCooldown = true;
+    } else {
+      hub.autoReplyCooldownByRoom.set(room.id, now);
+    }
+  }
 
   const message: Message = {
     id: nextId('msg'),
@@ -1653,40 +1776,25 @@ export function postRoomMessage(
     kind: 'chat',
     body: input.body.trim(),
     mentions,
+    replyToMessageId: input.replyToMessageId,
     correlationId,
     hopDepth: currentHop,
     createdAt: new Date().toISOString(),
   };
   pushBoundedMessage(message);
 
-  // Determine target agents to wake/notify
-  const targetAgentIds = new Set<string>();
-  for (const id of mentions) {
-    const p = hub.participants.find((part) => part.id === id && part.kind === 'agent');
-    if (p && p.id !== author.id && room.participantIds.includes(p.id)) {
-      targetAgentIds.add(p.id);
-    }
-  }
-  if (room.kind === 'dm') {
-    for (const peerId of room.participantIds) {
-      if (peerId === author.id) continue;
-      const agentPeer = hub.participants.find((p) => p.id === peerId && p.kind === 'agent');
-      if (agentPeer) targetAgentIds.add(agentPeer.id);
-    }
-  }
-
-  const targetList = Array.from(targetAgentIds);
   emitTrigger(
     'message:created',
     room.id,
     author.id,
     `${author.name} posted in ${room.kind === 'channel' ? `#${room.name}` : `@${room.slug}`}`,
-    { message },
+    { message, routingReason: routing.reason },
     targetList.length > 0 ? targetList : undefined
   );
 
-  // Route wakeups with strict loop & hop-depth guardrails
-  for (const agentId of targetList) {
+  // Route wakeups with strict loop, hop-depth, and anti-spam guardrails
+  for (let idx = 0; idx < targetList.length; idx++) {
+    const agentId = targetList[idx];
     const targetAgent = hub.participants.find((p) => p.id === agentId);
     if (!targetAgent) continue;
 
@@ -1722,9 +1830,16 @@ export function postRoomMessage(
       kind: room.kind === 'dm' ? 'direct_message' : 'mention',
       roomId: room.id,
       fromId: author.id,
-      summary: `${author.name} ${room.kind === 'dm' ? 'messaged' : 'mentioned'} @${targetAgent.handle}`,
+      summary: `${author.name} ${
+        room.kind === 'dm'
+          ? 'messaged'
+          : routing.isExplicit
+            ? 'mentioned'
+            : `routed (${routing.reason}) to`
+      } @${targetAgent.handle}`,
       payload: {
         message,
+        routingReason: routing.reason,
         replyEndpoint: '/api/messages',
       },
       correlationId,
@@ -1736,7 +1851,6 @@ export function postRoomMessage(
       continue;
     }
 
-    // Built-in orchestrator autonomously opens a meeting or delegates substantive missions
     const cleanPrompt = message.body.replace(/@[a-zA-Z0-9-_]+/g, '').trim();
     const wantsMeeting =
       /\b(open|start|convene|run|host|schedule)\s+(a\s+|an\s+)?(agent\s+)?(meeting|standup|sync|review)\b/i.test(
@@ -1791,10 +1905,17 @@ export function postRoomMessage(
       continue;
     }
 
+    // Only spawn full multi-agent subtask orchestration when explicitly requested (prevents task spam on casual plan chats)
+    const explicitDelegationIntent =
+      /\b(coordinate|delegate|orchestrate|assign|dispatch|audit|have\s+the\s+team|run\s+.*team)\b/i.test(
+        cleanPrompt
+      );
     if (
       targetAgent.authority === 'orchestrator' &&
       targetAgent.controlledAgentIds.length > 0 &&
       cleanPrompt.length >= 12 &&
+      (routing.reason === 'mention' || explicitDelegationIntent) &&
+      routing.reason !== 'smart_plan' &&
       nextHop < DEFAULT_GUARDRAILS.maxAutonomousHops
     ) {
       const targetRoomId = room.id;
@@ -1813,11 +1934,17 @@ export function postRoomMessage(
       continue;
     }
 
-    // Built-in specialist replies inline
+    // Built-in specialist / orchestrator direct reply — staggered cleanly when 2+ agents weigh in
     const targetRoom = room;
     const sender = author;
+    const delayMs = 620 + idx * 780;
     scheduleHubTimer(() => {
-      const replyBody = buildAgentDirectReply(message.body, sender.name, targetAgent);
+      const replyBody = buildAgentDirectReply(
+        message.body,
+        sender.name,
+        targetAgent,
+        routing.reason
+      );
       const reply: Message = {
         id: nextId('msg'),
         roomId: targetRoom.id,
@@ -1840,10 +1967,19 @@ export function postRoomMessage(
         { message: reply },
         sender.kind === 'agent' ? [sender.id] : undefined
       );
-    }, 620);
+    }, delayMs);
   }
 
-  const response = { ok: true as const, message, roomId: room.id };
+  const response = {
+    ok: true as const,
+    message,
+    roomId: room.id,
+    routing: {
+      reason: routing.reason,
+      targetAgentIds: targetList,
+      suppressed: routing.suppressed || suppressedByCooldown,
+    },
+  };
   hub.idempotency.set('message', input.idempotencyKey, response);
   return response;
 }

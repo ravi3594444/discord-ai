@@ -19,6 +19,9 @@ export async function POST(request: Request) {
         targetAgentId: body.targetAgentId ? String(body.targetAgentId) : undefined,
         authorId: body.authorId ? String(body.authorId) : undefined,
         body: String(body.body ?? ''),
+        replyToMessageId: body.replyToMessageId
+          ? String(body.replyToMessageId)
+          : undefined,
         correlationId: body.correlationId ? String(body.correlationId) : undefined,
         hopDepth:
           typeof body.hopDepth === 'number' && Number.isFinite(body.hopDepth)

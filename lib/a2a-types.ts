@@ -28,6 +28,23 @@ export type TaskStatus = 'submitted' | 'working' | 'completed' | 'failed';
 
 export type RoomKind = 'channel' | 'dm';
 
+export type RoomListenMode = 'smart' | 'mention' | 'open';
+
+export type RoutingReason =
+  | 'dm'
+  | 'mention'
+  | 'broadcast'
+  | 'reply'
+  | 'name'
+  | 'followup'
+  | 'smart_plan'
+  | 'smart_domain'
+  | 'smart_orchestrator'
+  | 'open_channel'
+  | 'suppressed_noise'
+  | 'suppressed_mention_only'
+  | 'suppressed_agent_loop';
+
 export type MessageKind =
   | 'chat'
   | 'intro'
@@ -86,6 +103,7 @@ export interface Room {
   slug: string;
   topic: string;
   participantIds: string[];
+  listenMode?: RoomListenMode;
 }
 
 export interface McpInvocation {
@@ -126,6 +144,7 @@ export interface Message {
   taskId?: string;
   meetingId?: string;
   mentions?: string[];
+  replyToMessageId?: string;
   correlationId?: string;
   hopDepth?: number;
 }
@@ -191,6 +210,7 @@ export type TriggerEventType =
   | 'agent:joined'
   | 'agent:updated'
   | 'room:created'
+  | 'room:updated'
   | 'message:created'
   | 'task:created'
   | 'task:updated'
@@ -286,6 +306,12 @@ export interface UpdateAgentProfilePayload {
 
 export interface CreateRoomPayload {
   name: string;
+  topic?: string;
+  listenMode?: RoomListenMode;
+}
+
+export interface UpdateRoomPayload {
+  listenMode?: RoomListenMode;
   topic?: string;
 }
 

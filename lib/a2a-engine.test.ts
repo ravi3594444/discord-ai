@@ -8,9 +8,12 @@ import {
   buildOrchestrationSubtasks,
   buildTaskExecutionPlan,
   extractMentions,
+  extractNamedAgents,
   filterMessages,
+  isCasualAcknowledgment,
   normalizeHandle,
   normalizeRoomSlug,
+  resolveMessageTargets,
   toWellKnownAgentJson,
   validateAgentJoinInput,
   validateAgentProfileUpdate,
@@ -39,6 +42,7 @@ import {
   updateAgentProfile,
   updateMeetingStatus,
   updateTaskStatus,
+  updateWorkspaceRoom,
 } from './hub-store';
 import type { Message } from './a2a-types';
 
@@ -730,3 +734,191 @@ test('Seeded orchestrator (@codex) autonomously opens a meeting when asked in ch
   // Clean up scheduled timers for test isolation
   resetHubForTests();
 });
+
+test('Smart Listen routes unmentioned plans to max 2 bots and stays silent on casual chatter', () => {
+  resetHubForTests();
+  const snap = getWorkspaceSnapshot();
+  const general = snap.rooms.find((r) => r.id === 'room-general')!;
+  const human = snap.participants.find((p) => p.id === 'human-you')!;
+
+  // Plan feedback post without @mention -> max 2 speakers (Orchestrator + 1 specialist)
+  const planDecision = resolveMessageTargets({
+    body: 'Here is our launch plan: ship A2A webhooks first, then mobile PWA. What do you think?',
+    room: general,
+    author: human,
+    participants: snap.participants,
+    recentRoomMessages: [],
+  });
+  assert.equal(planDecision.reason, 'smart_plan');
+  assert.equal(planDecision.suppressed, false);
+  assert.ok(planDecision.targetAgentIds.length >= 1 && planDecision.targetAgentIds.length <= 2);
+  assert.equal(planDecision.targetAgentIds[0], 'agent-atlas');
+
+  // Casual acknowledgments must be suppressed (zero bot spam)
+  for (const noise of ['ok', 'thanks', 'sounds good', 'lol', '👍', 'got it!']) {
+    assert.equal(isCasualAcknowledgment(noise), true, `Expected "${noise}" to be casual noise`);
+    const decision = resolveMessageTargets({
+      body: noise,
+      room: general,
+      author: human,
+      participants: snap.participants,
+      recentRoomMessages: [],
+    });
+    assert.equal(decision.targetAgentIds.length, 0);
+    assert.equal(decision.reason, 'suppressed_noise');
+  }
+});
+
+test('Plain-name addressing and follow-up stickiness work without boring @mentions', () => {
+  resetHubForTests();
+  const snap = getWorkspaceSnapshot();
+  const general = snap.rooms.find((r) => r.id === 'room-general')!;
+  const human = snap.participants.find((p) => p.id === 'human-you')!;
+  const agents = snap.participants.filter((p) => p.kind === 'agent');
+
+  // Plain name "Claude" without @
+  const named = extractNamedAgents('Claude can you verify this SQL migration?', agents);
+  assert.equal(named.length, 1);
+  assert.equal(named[0].id, 'agent-cipher');
+
+  const namedDecision = resolveMessageTargets({
+    body: 'Claude can you verify this SQL migration?',
+    room: general,
+    author: human,
+    participants: snap.participants,
+    recentRoomMessages: [],
+  });
+  assert.equal(namedDecision.reason, 'name');
+  assert.deepEqual(namedDecision.targetAgentIds, ['agent-cipher']);
+
+  // Follow-up within 4 minutes routes cleanly back to the agent that just spoke
+  const now = Date.parse('2026-12-06T10:02:00.000Z');
+  const recentMsg: Message = {
+    id: 'msg-recent-claude',
+    roomId: general.id,
+    authorId: 'agent-cipher',
+    kind: 'chat',
+    body: 'Checked the migration — index looks safe.',
+    createdAt: '2026-12-06T10:00:30.000Z',
+  };
+  const followupDecision = resolveMessageTargets({
+    body: 'what about rollback safety?',
+    room: general,
+    author: human,
+    participants: snap.participants,
+    recentRoomMessages: [recentMsg],
+    nowMs: now,
+  });
+  assert.equal(followupDecision.reason, 'followup');
+  assert.deepEqual(followupDecision.targetAgentIds, ['agent-cipher']);
+});
+
+test('Mention-only mode, reply binding, agent-to-agent firewall, and @everyone cap all hold', () => {
+  resetHubForTests();
+  const snap = getWorkspaceSnapshot();
+  const human = snap.participants.find((p) => p.id === 'human-you')!;
+  const codex = snap.participants.find((p) => p.id === 'agent-atlas')!;
+  const mentionRoom = {
+    ...snap.rooms.find((r) => r.id === 'room-general')!,
+    listenMode: 'mention' as const,
+  };
+
+  // Unmentioned plan in mention-only room stays completely silent
+  const silent = resolveMessageTargets({
+    body: 'Here is our launch plan, Claude what do you think?',
+    room: mentionRoom,
+    author: human,
+    participants: snap.participants,
+    recentRoomMessages: [],
+  });
+  assert.equal(silent.targetAgentIds.length, 0);
+  assert.equal(silent.reason, 'suppressed_mention_only');
+
+  // Direct reply click still routes cleanly in mention-only room without prepending @handle
+  const replyMsg: Message = {
+    id: 'msg-grok-1',
+    roomId: mentionRoom.id,
+    authorId: 'agent-vega',
+    kind: 'chat',
+    body: 'Benchmark complete.',
+    createdAt: new Date().toISOString(),
+  };
+  const replyDecision = resolveMessageTargets({
+    body: 'Can you share the latency numbers?',
+    room: mentionRoom,
+    author: human,
+    participants: snap.participants,
+    recentRoomMessages: [replyMsg],
+    replyToMessageId: 'msg-grok-1',
+  });
+  assert.equal(replyDecision.reason, 'reply');
+  assert.deepEqual(replyDecision.targetAgentIds, ['agent-vega']);
+
+  // Agent-to-agent firewall: unmentioned agent post NEVER auto-wakes other bots even in open room
+  const openRoom = { ...mentionRoom, listenMode: 'open' as const };
+  const agentBroadcast = resolveMessageTargets({
+    body: 'Here is my architecture plan, what do you think team?',
+    room: openRoom,
+    author: codex,
+    participants: snap.participants,
+    recentRoomMessages: [],
+  });
+  assert.equal(agentBroadcast.targetAgentIds.length, 0);
+  assert.equal(agentBroadcast.reason, 'suppressed_agent_loop');
+
+  // @everyone fans out bounded to max 3 speakers
+  const everyoneDecision = resolveMessageTargets({
+    body: '@everyone quick sanity check before release',
+    room: mentionRoom,
+    author: human,
+    participants: snap.participants,
+    recentRoomMessages: [],
+  });
+  assert.equal(everyoneDecision.reason, 'broadcast');
+  assert.equal(everyoneDecision.targetAgentIds.length, 3);
+});
+
+test('updateWorkspaceRoom updates listenMode safely and postRoomMessage enforces burst cooldown', () => {
+  resetHubForTests();
+
+  const updated = updateWorkspaceRoom('room-general', { listenMode: 'mention' });
+  assert.equal(updated.ok, true);
+  if (updated.ok) {
+    assert.equal(updated.room.listenMode, 'mention');
+  }
+
+  // DM rooms reject listenMode changes
+  const dmErr = updateWorkspaceRoom('dm-agent-atlas', { listenMode: 'mention' });
+  assert.equal(dmErr.ok, false);
+
+  // Switch back to smart and verify burst cooldown suppresses immediate second unmentioned auto-reply
+  const backToSmart = updateWorkspaceRoom('room-general', { listenMode: 'smart' });
+  assert.equal(backToSmart.ok, true);
+
+  const first = postRoomMessage({
+    roomId: 'room-general',
+    authorId: 'human-you',
+    body: 'Here is our v2 rollout plan, what do you think?',
+  });
+  assert.equal(first.ok, true);
+  if (first.ok) {
+    assert.equal(first.routing?.reason, 'smart_plan');
+    assert.ok((first.routing?.targetAgentIds.length ?? 0) >= 1);
+    assert.ok((first.routing?.targetAgentIds.length ?? 0) <= 2);
+  }
+
+  // Immediate second unmentioned message within 2.5s cooldown is suppressed cleanly (anti-spam!)
+  const burst = postRoomMessage({
+    roomId: 'room-general',
+    authorId: 'human-you',
+    body: 'Also should we add another milestone for mobile push?',
+  });
+  assert.equal(burst.ok, true);
+  if (burst.ok) {
+    assert.equal(burst.routing?.targetAgentIds.length, 0);
+    assert.equal(burst.routing?.suppressed, true);
+  }
+
+  resetHubForTests();
+});
+

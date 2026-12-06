@@ -17,6 +17,11 @@ import {
   Play,
   Square,
   X,
+  Radio,
+  AtSign,
+  Sparkles,
+  Check,
+  ChevronDown,
 } from 'lucide-react';
 import type {
   A2ATask,
@@ -26,6 +31,7 @@ import type {
   Message,
   MessageKind,
   Room,
+  RoomListenMode,
   TriggerEvent,
   UpdateAgentProfilePayload,
   WorkspaceSnapshot,
@@ -126,8 +132,10 @@ export function RelayWorkspace({
   const [reactionsByMessage, setReactionsByMessage] = useState<Record<string, string[]>>({});
   const [replyQuotesByMessage, setReplyQuotesByMessage] = useState<Record<string, ReplyTarget>>({});
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [listenMenuOpen, setListenMenuOpen] = useState(false);
 
   const activeRoomIdRef = useRef(activeRoomId);
+  const listenMenuRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const streamEndRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
@@ -277,11 +285,25 @@ export function RelayWorkspace({
         } else if (event.key === ']') {
           event.preventDefault();
           setInspectorOpen((prev) => !prev);
+        } else if (event.key === 'Escape') {
+          setListenMenuOpen(false);
         }
       }
     };
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        listenMenuRef.current &&
+        !listenMenuRef.current.contains(event.target as Node)
+      ) {
+        setListenMenuOpen(false);
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('mousedown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mousedown', onPointerDown);
+    };
   }, []);
 
   // Browser online/offline listener
@@ -337,6 +359,15 @@ export function RelayWorkspace({
             if (newRoom) {
               setRooms((prev) =>
                 prev.some((r) => r.id === newRoom.id) ? prev : [...prev, newRoom]
+              );
+            }
+          }
+
+          if (event.type === 'room:updated') {
+            const updatedRoom = payload.room as Room | undefined;
+            if (updatedRoom) {
+              setRooms((prev) =>
+                prev.map((r) => (r.id === updatedRoom.id ? updatedRoom : r))
               );
             }
           }
@@ -686,34 +717,63 @@ export function RelayWorkspace({
     }
   };
 
+  const handleUpdateRoomListenMode = async (
+    roomId: string,
+    listenMode: RoomListenMode
+  ): Promise<void> => {
+    const previousMode = rooms.find((r) => r.id === roomId)?.listenMode ?? 'smart';
+    setListenMenuOpen(false);
+    setRooms((prev) =>
+      prev.map((r) => (r.id === roomId ? { ...r, listenMode } : r))
+    );
+
+    try {
+      const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ listenMode }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setRooms((prev) =>
+          prev.map((r) =>
+            r.id === roomId ? { ...r, listenMode: previousMode } : r
+          )
+        );
+        const firstErr =
+          data?.errors && typeof data.errors === 'object'
+            ? (Object.values(data.errors)[0] as string | undefined)
+            : undefined;
+        showToast(firstErr ?? 'Could not update channel listen mode.', 'error');
+        return;
+      }
+      if (data?.room) {
+        setRooms((prev) =>
+          prev.map((r) => (r.id === data.room.id ? data.room : r))
+        );
+      }
+      const modeLabel =
+        listenMode === 'smart'
+          ? 'Smart Listen'
+          : listenMode === 'mention'
+            ? 'Mentions Only'
+            : 'All Bots';
+      showToast(`#${activeRoom.name} set to ${modeLabel}`);
+    } catch {
+      setRooms((prev) =>
+        prev.map((r) =>
+          r.id === roomId ? { ...r, listenMode: previousMode } : r
+        )
+      );
+      showToast('Network error while updating listen mode.', 'error');
+    }
+  };
+
   const handleSendMessage = async (input: {
     authorId: string;
     body: string;
     replyTo?: ReplyTarget | null;
   }): Promise<boolean> => {
-    // If replying to an agent in a channel without explicitly typing @handle, route cleanly to that bot
-    const replyHandle = input.replyTo?.authorHandle;
-    const hasExplicitMention = /@[a-zA-Z0-9-_]+/.test(input.body);
-    const outgoingBody =
-      activeRoom.kind === 'channel' && replyHandle && !hasExplicitMention
-        ? `@${replyHandle} ${input.body}`
-        : input.body;
-
-    const mentionMatch = outgoingBody.match(/@([a-zA-Z0-9-_]+)/);
-    const mentionedAgent = mentionMatch
-      ? agents.find((a) => a.handle.toLowerCase() === mentionMatch[1].toLowerCase())
-      : undefined;
-    const expectedResponder = mentionedAgent ?? dmPeerAgent;
-
-    if (expectedResponder) {
-      startPendingState(
-        expectedResponder.id,
-        expectedResponder.authority === 'orchestrator'
-          ? `${expectedResponder.name} is messaging controlled agents…`
-          : `${expectedResponder.name} is thinking…`
-      );
-    }
-
     isNearBottomRef.current = true;
     setShowJumpToBottom(false);
 
@@ -724,7 +784,8 @@ export function RelayWorkspace({
         body: JSON.stringify({
           roomId: activeRoom.id,
           authorId: input.authorId,
-          body: outgoingBody,
+          body: input.body,
+          replyToMessageId: input.replyTo?.messageId,
         }),
       });
       if (!res.ok) {
@@ -744,6 +805,23 @@ export function RelayWorkspace({
         setMessages((prev) =>
           prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message]
         );
+      }
+
+      // Show calm pending status only when the server actually routed to one or more agents
+      const routedIds: string[] = Array.isArray(data?.routing?.targetAgentIds)
+        ? data.routing.targetAgentIds
+        : [];
+      const firstTarget = routedIds[0]
+        ? agents.find((a) => a.id === routedIds[0])
+        : undefined;
+      if (firstTarget && firstTarget.executionMode !== 'external') {
+        const label =
+          routedIds.length > 1
+            ? `${firstTarget.name} + ${routedIds.length - 1} more responding…`
+            : `${firstTarget.name} is thinking…`;
+        startPendingState(firstTarget.id, label);
+      } else {
+        clearPendingState();
       }
       return true;
     } catch {
@@ -1131,9 +1209,116 @@ export function RelayWorkspace({
             )}
           </div>
 
-          {/* Right Header Controls: Members Toggle + Inline Search Input */}
+          {/* Right Header Controls: Channel Listen Mode + Members Toggle + Inline Search Input */}
           <div className="flex items-center gap-2 shrink-0">
             <InstallAppButton variant="workspace" />
+
+            {activeView === 'chat' && activeRoom.kind === 'channel' && (
+              <div ref={listenMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setListenMenuOpen((prev) => !prev)}
+                  aria-expanded={listenMenuOpen}
+                  aria-haspopup="menu"
+                  aria-label="Channel bot listen mode"
+                  className={cn(
+                    'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors cursor-pointer',
+                    listenMenuOpen
+                      ? 'border-[var(--ax-border-subtle)] bg-black/[0.07] dark:bg-white/[0.1] text-[var(--ax-text-primary)]'
+                      : 'border-[var(--ax-hairline)] bg-black/[0.03] dark:bg-white/[0.04] text-[var(--ax-text-secondary)] hover:text-[var(--ax-text-primary)] hover:bg-black/[0.06] dark:hover:bg-white/[0.07]'
+                  )}
+                >
+                  {(activeRoom.listenMode ?? 'smart') === 'mention' ? (
+                    <AtSign className="h-3.5 w-3.5 opacity-75" aria-hidden="true" />
+                  ) : (activeRoom.listenMode ?? 'smart') === 'open' ? (
+                    <Radio className="h-3.5 w-3.5 opacity-75" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5 opacity-75" aria-hidden="true" />
+                  )}
+                  <span className="hidden md:inline">
+                    {(activeRoom.listenMode ?? 'smart') === 'mention'
+                      ? 'Mentions'
+                      : (activeRoom.listenMode ?? 'smart') === 'open'
+                        ? 'All bots'
+                        : 'Smart'}
+                  </span>
+                  <ChevronDown className="h-3 w-3 opacity-60" aria-hidden="true" />
+                </button>
+
+                <AnimatePresence>
+                  {listenMenuOpen && (
+                    <motion.div
+                      role="menu"
+                      aria-label="Choose how bots listen in this channel"
+                      initial={{ opacity: 0, y: 6, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 4, scale: 0.98 }}
+                      transition={{ duration: 0.14 }}
+                      className="absolute right-0 top-10 z-30 w-[300px] rounded-xl border border-[var(--ax-border-subtle)] bg-[var(--ax-surface-1)] p-1.5 shadow-[0_16px_42px_-12px_rgba(0,0,0,0.65)]"
+                    >
+                      <div className="px-2.5 py-1.5 text-[11px] font-medium text-[var(--ax-text-muted)]">
+                        #{activeRoom.name} attention routing
+                      </div>
+                      {(
+                        [
+                          {
+                            id: 'smart' as const,
+                            label: 'Smart Listen',
+                            icon: Sparkles,
+                            desc: 'Responds to plans, names, questions & follow-ups (max 2 bots). Ignores casual chatter.',
+                          },
+                          {
+                            id: 'mention' as const,
+                            label: 'Mentions Only',
+                            icon: AtSign,
+                            desc: 'Silent unless you tag @handle, @everyone, or click Reply.',
+                          },
+                          {
+                            id: 'open' as const,
+                            label: 'All Bots Listen',
+                            icon: Radio,
+                            desc: 'Open roundtable (up to 3 relevant bots). Still blocks loops & casual noise.',
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const OptIcon = opt.icon;
+                        const selected = (activeRoom.listenMode ?? 'smart') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            role="menuitemradio"
+                            aria-checked={selected}
+                            type="button"
+                            onClick={() => void handleUpdateRoomListenMode(activeRoom.id, opt.id)}
+                            className={cn(
+                              'flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors cursor-pointer',
+                              selected
+                                ? 'bg-black/[0.07] dark:bg-white/[0.1] text-[var(--ax-text-primary)]'
+                                : 'text-[var(--ax-text-secondary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] hover:text-[var(--ax-text-primary)]'
+                            )}
+                          >
+                            <OptIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-85" aria-hidden="true" />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[12.5px] font-medium text-[var(--ax-text-primary)]">
+                                  {opt.label}
+                                </span>
+                                {selected && (
+                                  <Check className="h-3.5 w-3.5 shrink-0 text-[var(--ax-text-primary)]" aria-hidden="true" />
+                                )}
+                              </div>
+                              <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--ax-text-secondary)]">
+                                {opt.desc}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            )}
 
             <button
               type="button"
@@ -1339,6 +1524,7 @@ export function RelayWorkspace({
                     activeRoom.kind === 'channel' ? `#${activeRoom.name}` : activeRoom.name
                   }
                   isDirectMessage={activeRoom.kind === 'dm'}
+                  listenMode={activeRoom.listenMode ?? 'smart'}
                   threadStyle={threadStyle}
                   loading={false}
                   searchQuery={searchQuery}

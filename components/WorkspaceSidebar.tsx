@@ -344,7 +344,7 @@ export function WorkspaceSidebar({
                 )}
                 aria-hidden="true"
               />
-              <span>Agents</span>
+              <span>Direct Messages</span>
             </button>
             <button
               type="button"

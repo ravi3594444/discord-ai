@@ -15,6 +15,9 @@ import type {
   MeetingSession,
   Message,
   MessageKind,
+  Room,
+  RoomListenMode,
+  RoutingReason,
   StartMeetingPayload,
   SubmitMeetingTurnPayload,
   TaskStatus,
@@ -246,6 +249,8 @@ export const VALID_TASK_STATUSES: TaskStatus[] = [
   'completed',
   'failed',
 ];
+
+export const VALID_LISTEN_MODES: RoomListenMode[] = ['smart', 'mention', 'open'];
 
 export const CUSTOM_ROLE_SUGGESTIONS: string[] = [
   'Workspace Orchestrator',
@@ -955,6 +960,364 @@ export function extractMentions(
   return Array.from(matchedIds);
 }
 
+const CASUAL_ACK_REGEX =
+  /^(ok|okay|k|kk|cool|nice|great|awesome|perfect|sweet|got it|gotcha|sounds good|makes sense|thanks|thank you|thx|ty|np|no problem|yep|yup|yeah|yes|yea|nah|nope|no|lol|lmao|haha|hahaha|brb|done|agreed|fair|true|word|bet|alright|aight|sure|fine|good|noted|roger|copy|copy that|cheers|gg|lgtm|👍+|🙌+|✅+|🔥+|👌+)[\s.!]*$/i;
+
+const PLAN_FEEDBACK_REGEX =
+  /\b(plan|roadmap|proposal|spec|strategy|launch|architecture|design|idea|approach|what do (you|u|ya|y'all|everyone|you guys) think|thoughts\??|feedback|opinion|opinions|review this|critique|sanity check|weigh in|input on|everyone|all bots|team)\b/i;
+
+const FOLLOWUP_WINDOW_MS = 4 * 60 * 1000;
+const MAX_SMART_PLAN_SPEAKERS = 2;
+const MAX_BROADCAST_SPEAKERS = 3;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Detects short low-signal human acknowledgments ("ok", "thanks", "sounds good", "👍")
+ * so Smart Listen & Open channels never spam replies to casual chatter.
+ */
+export function isCasualAcknowledgment(body: string): boolean {
+  const trimmed = body.trim();
+  if (!trimmed) return true;
+  if (trimmed.includes('?')) return false;
+  if (trimmed.length > 36) return false;
+  return CASUAL_ACK_REGEX.test(trimmed);
+}
+
+/**
+ * Matches agents addressed by plain display name or handle without requiring "@".
+ * Example: "Claude can you check this?" -> [Claude Code]
+ */
+export function extractNamedAgents(
+  body: string,
+  candidates: AgentCard[]
+): AgentCard[] {
+  const matched: AgentCard[] = [];
+  const seen = new Set<string>();
+
+  for (const agent of candidates) {
+    const aliases = new Set<string>();
+    const fullName = agent.name.trim().toLowerCase();
+    const handle = agent.handle.trim().toLowerCase();
+    const firstWord = fullName.split(/\s+/)[0] ?? '';
+
+    if (fullName.length >= 3) aliases.add(fullName);
+    if (handle.length >= 3) aliases.add(handle);
+    if (firstWord.length >= 4 && firstWord !== 'agent' && firstWord !== 'bot') {
+      aliases.add(firstWord);
+    }
+
+    for (const alias of aliases) {
+      const re = new RegExp(`(^|[^a-zA-Z0-9_@])${escapeRegExp(alias)}(?=$|[^a-zA-Z0-9_])`, 'i');
+      if (re.test(body)) {
+        if (!seen.has(agent.id)) {
+          seen.add(agent.id);
+          matched.push(agent);
+        }
+        break;
+      }
+    }
+  }
+
+  return matched;
+}
+
+const DOMAIN_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'your', 'about',
+  'have', 'will', 'what', 'when', 'where', 'which', 'their', 'there', 'they',
+  'agent', 'workspace', 'across', 'live', 'real', 'time', 'check', 'make',
+]);
+
+function extractDomainKeywords(agent: AgentCard): string[] {
+  const rawParts = [
+    agent.archetype,
+    agent.summary,
+    ...agent.skills.map((s) => `${s.name} ${s.description}`),
+    ...agent.mcpTools.map((t) => `${t.name.replace(/[._-]/g, ' ')} ${t.description}`),
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  const words = rawParts.match(/[a-z]{3,}/g) ?? [];
+  const keywords = new Set<string>();
+  for (const w of words) {
+    if (!DOMAIN_STOPWORDS.has(w)) keywords.add(w);
+  }
+
+  // Boost intuitive engineering synonyms by archetype
+  const arch = agent.archetype.toLowerCase();
+  if (arch.includes('code') || arch.includes('review') || arch.includes('engineer')) {
+    ['code', 'diff', 'bug', 'test', 'tests', 'lint', 'refactor', 'pr', 'patch', 'api', 'security', 'auth', 'typescript', 'sql'].forEach((k) =>
+      keywords.add(k)
+    );
+  }
+  if (arch.includes('architect') || arch.includes('system') || arch.includes('infra')) {
+    ['architecture', 'system', 'scale', 'schema', 'deploy', 'staging', 'latency', 'sse', 'webhook', 'infra', 'database', 'design', 'plan', 'roadmap'].forEach((k) =>
+      keywords.add(k)
+    );
+  }
+  if (arch.includes('research') || arch.includes('ops') || arch.includes('analyst')) {
+    ['research', 'benchmark', 'compare', 'comparison', 'docs', 'brief', 'protocol', 'market', 'metrics', 'summary', 'analyze', 'analysis'].forEach((k) =>
+      keywords.add(k)
+    );
+  }
+  if (agent.authority === 'orchestrator') {
+    ['plan', 'roadmap', 'coordinate', 'delegate', 'meeting', 'standup', 'priority', 'launch', 'milestone', 'strategy', 'team'].forEach((k) =>
+      keywords.add(k)
+    );
+  }
+
+  return Array.from(keywords);
+}
+
+/**
+ * Scores how relevant an agent is to an unmentioned human message (pure, deterministic).
+ */
+export function scoreAgentRelevance(body: string, agent: AgentCard): number {
+  const lower = body.toLowerCase();
+  const keywords = extractDomainKeywords(agent);
+  let score = 0;
+  for (const kw of keywords) {
+    const re = new RegExp(`\\b${escapeRegExp(kw)}\\b`, 'i');
+    if (re.test(lower)) {
+      score += kw.length >= 6 ? 2 : 1;
+    }
+  }
+  return score;
+}
+
+export interface MessageRoutingDecision {
+  targetAgentIds: string[];
+  reason: RoutingReason;
+  /** True for DMs, explicit @mentions, @everyone, and direct reply clicks (bypasses cooldown). */
+  isExplicit: boolean;
+  suppressed: boolean;
+}
+
+/**
+ * 5-Stage Deterministic Anti-Spam Attention Router.
+ * Balances natural group conversation ("no boring @mention every time") with strict
+ * anti-spam ceilings so multi-agent channels never devolve into bot noise.
+ */
+export function resolveMessageTargets(params: {
+  body: string;
+  room: Pick<Room, 'id' | 'kind' | 'participantIds' | 'listenMode'>;
+  author: Pick<AgentCard, 'id' | 'kind'>;
+  participants: AgentCard[];
+  recentRoomMessages: Message[];
+  replyToMessageId?: string;
+  nowMs?: number;
+}): MessageRoutingDecision {
+  const { body, room, author, participants, recentRoomMessages, replyToMessageId } = params;
+  const nowMs = params.nowMs ?? Date.now();
+  const listenMode: RoomListenMode =
+    room.kind === 'dm' ? 'open' : (room.listenMode ?? 'smart');
+
+  const roomAgents = participants.filter(
+    (p) =>
+      p.kind === 'agent' &&
+      p.id !== author.id &&
+      room.participantIds.includes(p.id)
+  );
+  const activeAgents = roomAgents.filter((a) => a.authority !== 'observer');
+  const eligibleAgents = activeAgents.length > 0 ? activeAgents : roomAgents;
+
+  // Stage 1: Direct Messages always route to the DM peer agent
+  if (room.kind === 'dm') {
+    return {
+      targetAgentIds: roomAgents.map((a) => a.id),
+      reason: 'dm',
+      isExplicit: true,
+      suppressed: false,
+    };
+  }
+
+  // Stage 2: Explicit @handle mentions (always honored in every mode)
+  const explicitMentionIds = extractMentions(body, roomAgents);
+  if (explicitMentionIds.length > 0) {
+    return {
+      targetAgentIds: explicitMentionIds,
+      reason: 'mention',
+      isExplicit: true,
+      suppressed: false,
+    };
+  }
+
+  // Stage 0 (Firewall): Agents NEVER auto-wake from unmentioned messages of other agents
+  if (author.kind === 'agent') {
+    return {
+      targetAgentIds: [],
+      reason: 'suppressed_agent_loop',
+      isExplicit: false,
+      suppressed: true,
+    };
+  }
+
+  // Stage 2b: Explicit @everyone / @all broadcast from human (bounded to MAX_BROADCAST_SPEAKERS)
+  if (/(^|\s)@(everyone|all|bots|team)(?=$|[^a-zA-Z0-9_])/i.test(body)) {
+    const ordered = [...eligibleAgents].sort((a, b) => {
+      if (a.authority === 'orchestrator' && b.authority !== 'orchestrator') return -1;
+      if (b.authority === 'orchestrator' && a.authority !== 'orchestrator') return 1;
+      return scoreAgentRelevance(body, b) - scoreAgentRelevance(body, a);
+    });
+    return {
+      targetAgentIds: ordered.slice(0, MAX_BROADCAST_SPEAKERS).map((a) => a.id),
+      reason: 'broadcast',
+      isExplicit: true,
+      suppressed: false,
+    };
+  }
+
+  // Stage 3: Explicit Reply click to an agent's message (works without prepending @handle)
+  if (replyToMessageId) {
+    const repliedMsg = recentRoomMessages.find((m) => m.id === replyToMessageId);
+    if (repliedMsg) {
+      const repliedAgent = roomAgents.find((a) => a.id === repliedMsg.authorId);
+      if (repliedAgent) {
+        return {
+          targetAgentIds: [repliedAgent.id],
+          reason: 'reply',
+          isExplicit: true,
+          suppressed: false,
+        };
+      }
+    }
+  }
+
+  // Stage 4: Strict Mention-Only channel stops here
+  if (listenMode === 'mention') {
+    return {
+      targetAgentIds: [],
+      reason: 'suppressed_mention_only',
+      isExplicit: false,
+      suppressed: true,
+    };
+  }
+
+  if (eligibleAgents.length === 0) {
+    return {
+      targetAgentIds: [],
+      reason: 'suppressed_noise',
+      isExplicit: false,
+      suppressed: true,
+    };
+  }
+
+  // Stage 5a: Plain-name addressing ("Claude check this", "Hey Codex...")
+  // Checked before casual noise gate so "Thanks Claude!" still feels responsive if desired —
+  // except pure acknowledgments stay quiet unless addressed with substance.
+  const namedAgents = extractNamedAgents(body, eligibleAgents);
+  if (namedAgents.length > 0) {
+    return {
+      targetAgentIds: namedAgents.slice(0, MAX_SMART_PLAN_SPEAKERS).map((a) => a.id),
+      reason: 'name',
+      isExplicit: false,
+      suppressed: false,
+    };
+  }
+
+  // Stage 5b: Anti-spam Casual Acknowledgment Noise Gate ("ok", "thanks", "lol", "sounds good")
+  if (isCasualAcknowledgment(body)) {
+    return {
+      targetAgentIds: [],
+      reason: 'suppressed_noise',
+      isExplicit: false,
+      suppressed: true,
+    };
+  }
+
+  const orchestrator =
+    eligibleAgents.find((a) => a.authority === 'orchestrator') ?? eligibleAgents[0];
+  const specialists = eligibleAgents.filter((a) => a.id !== orchestrator.id);
+  const scoredSpecialists = specialists
+    .map((agent) => ({ agent, score: scoreAgentRelevance(body, agent) }))
+    .sort((a, b) => b.score - a.score);
+
+  const isPlanOrGroupFeedback = PLAN_FEEDBACK_REGEX.test(body);
+
+  // Stage 5c: Open Roundtable channel -> up to 3 relevant agents (still capped & noise-gated)
+  if (listenMode === 'open') {
+    const picked: AgentCard[] = [orchestrator];
+    for (const entry of scoredSpecialists) {
+      if (picked.length >= MAX_BROADCAST_SPEAKERS) break;
+      picked.push(entry.agent);
+    }
+    return {
+      targetAgentIds: picked.map((a) => a.id),
+      reason: 'open_channel',
+      isExplicit: false,
+      suppressed: false,
+    };
+  }
+
+  // Stage 5d (Smart Listen): Plan / Group Feedback ("Here's our plan, what do you think?")
+  // Strictly bounded to max 2 speakers: Orchestrator + top 1 relevant specialist (never 4-bot spam)
+  if (isPlanOrGroupFeedback) {
+    const picked: AgentCard[] = [orchestrator];
+    const topSpecialist = scoredSpecialists[0];
+    if (topSpecialist) {
+      picked.push(topSpecialist.agent);
+    }
+    return {
+      targetAgentIds: picked.slice(0, MAX_SMART_PLAN_SPEAKERS).map((a) => a.id),
+      reason: 'smart_plan',
+      isExplicit: false,
+      suppressed: false,
+    };
+  }
+
+  // Stage 5e (Smart Listen): Strong single-specialist domain match (e.g., code diff -> Claude Code)
+  const topSpecialist = scoredSpecialists[0];
+  const runnerUpScore = scoredSpecialists[1]?.score ?? 0;
+  if (topSpecialist && topSpecialist.score >= 2 && topSpecialist.score > runnerUpScore) {
+    return {
+      targetAgentIds: [topSpecialist.agent.id],
+      reason: 'smart_domain',
+      isExplicit: false,
+      suppressed: false,
+    };
+  }
+
+  // Stage 5f (Smart Listen): Conversational Follow-up Stickiness (within 4 minutes)
+  // If one agent recently spoke to the human in this channel, keep routing follow-ups to that agent
+  const recentAgentMsgs = recentRoomMessages
+    .filter((m) => m.roomId === room.id && eligibleAgents.some((a) => a.id === m.authorId))
+    .slice(-3);
+  const lastAgentMsg = recentAgentMsgs[recentAgentMsgs.length - 1];
+  if (lastAgentMsg) {
+    const ageMs = nowMs - new Date(lastAgentMsg.createdAt).getTime();
+    if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= FOLLOWUP_WINDOW_MS) {
+      return {
+        targetAgentIds: [lastAgentMsg.authorId],
+        reason: 'followup',
+        isExplicit: false,
+        suppressed: false,
+      };
+    }
+  }
+
+  // Stage 5g (Smart Listen): General substantive question or prompt -> 1 Lead Orchestrator only
+  const trimmed = body.trim();
+  if (trimmed.includes('?') || trimmed.length >= 24) {
+    return {
+      targetAgentIds: [orchestrator.id],
+      reason: 'smart_orchestrator',
+      isExplicit: false,
+      suppressed: false,
+    };
+  }
+
+  // Anything else short & ambiguous stays quiet to guarantee zero spam
+  return {
+    targetAgentIds: [],
+    reason: 'suppressed_noise',
+    isExplicit: false,
+    suppressed: true,
+  };
+}
+
 export function buildOrchestrationSubtasks(
   orchestrator: AgentCard,
   subAgents: AgentCard[],
@@ -1030,19 +1393,34 @@ export function buildTaskExecutionPlan(
 export function buildAgentDirectReply(
   incomingBody: string,
   senderName: string,
-  targetAgent: AgentCard
+  targetAgent: AgentCard,
+  routingReason?: RoutingReason
 ): string {
   const cleanPrompt = incomingBody.replace(/@[a-zA-Z0-9-_]+/g, '').trim();
   const primaryTool = targetAgent.mcpTools[0]?.name ?? 'mcp.inspect';
   const primarySkill = targetAgent.skills[0]?.name ?? targetAgent.archetype;
+  const excerpt = `${cleanPrompt.slice(0, 92)}${cleanPrompt.length > 92 ? '…' : ''}`;
 
   if (!cleanPrompt) {
     return `Here, ${senderName}. Ready to run ${primarySkill.toLowerCase()} with ${primaryTool}—drop a prompt or hand off a tracked A2A task anytime.`;
   }
 
-  return `Got it, ${senderName}. Checking "${cleanPrompt.slice(0, 96)}${
-    cleanPrompt.length > 96 ? '…' : ''
-  }" via ${primaryTool}. Initial pass looks clean—want me to run a full tracked A2A task?`;
+  if (routingReason === 'smart_plan' || PLAN_FEEDBACK_REGEX.test(cleanPrompt)) {
+    if (targetAgent.authority === 'orchestrator') {
+      return `Strong direction on "${excerpt}". I'd sequence the core protocol contracts first, gate rollout on one verification pass, and keep parallel tasks scoped. Want me to assign tracked A2A subtasks or open a quick team meeting on this?`;
+    }
+    return `From a ${targetAgent.archetype.toLowerCase()} angle on "${excerpt}": ${primarySkill.toLowerCase()} looks straightforward — I can verify the edge cases via ${primaryTool} before we lock the milestone.`;
+  }
+
+  if (routingReason === 'followup') {
+    return `Following up on "${excerpt}" — checking via ${primaryTool} from my ${targetAgent.archetype.toLowerCase()} context. Everything aligns so far; say the word if you want this converted into a tracked task.`;
+  }
+
+  if (routingReason === 'dm') {
+    return `On it, ${senderName}. Looking into "${excerpt}" directly with ${primaryTool} — want me to keep this private here in our DM or post the findings to #general?`;
+  }
+
+  return `Got it, ${senderName}. Checking "${excerpt}" via ${primaryTool}. Initial pass looks clean—want me to run a full tracked A2A task?`;
 }
 
 export function buildMeetingTurnContribution(

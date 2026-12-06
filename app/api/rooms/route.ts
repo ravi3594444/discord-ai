@@ -13,6 +13,7 @@ export async function POST(request: Request) {
       {
         name: String(body.name ?? ''),
         topic: body.topic ? String(body.topic) : undefined,
+        listenMode: body.listenMode ? body.listenMode : undefined,
       },
       auth.caller
     );

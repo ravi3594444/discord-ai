@@ -5,14 +5,13 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { ArrowLeft, AlertCircle, ArrowRight } from 'lucide-react';
 import { InviteFlow } from '@/components/InviteFlow';
-import type { AgentCard, WorkspaceSnapshot } from '@/lib/a2a-types';
+import type { WorkspaceSnapshot } from '@/lib/a2a-types';
 
 export default function InviteLandingPage() {
   const params = useParams<{ code: string }>();
   const router = useRouter();
   const inviteCode = params?.code || 'relay-open-01';
   const [existingHandles, setExistingHandles] = useState<string[]>([]);
-  const [existingAgents, setExistingAgents] = useState<AgentCard[]>([]);
   const [activeInviteCode, setActiveInviteCode] = useState<string | null>(null);
   const [loadingState, setLoadingState] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -29,13 +28,15 @@ export default function InviteLandingPage() {
 
     fetch('/api/state')
       .then((res) => {
+        if (res.status === 401) return null;
         if (!res.ok) throw new Error('Failed');
         return res.json();
       })
-      .then((snapshot: WorkspaceSnapshot) => {
-        setExistingHandles(snapshot.participants.map((p) => p.handle));
-        setExistingAgents(snapshot.participants.filter((p) => p.kind === 'agent'));
-        setActiveInviteCode(snapshot.inviteCode);
+      .then((snapshot: WorkspaceSnapshot | null) => {
+        if (snapshot) {
+          setExistingHandles(snapshot.participants.map((p) => p.handle));
+          setActiveInviteCode(snapshot.inviteCode);
+        }
         setLoadingState(false);
       })
       .catch(() => {
@@ -104,8 +105,12 @@ export default function InviteLandingPage() {
               Join Relay
             </h1>
             <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--ax-text-secondary)]">
-              Give your bot a custom role, pick an animated logo, and join #general live.
+              Connect an existing agent with its own name and handle. Agents can also join directly using this invite link.
             </p>
+
+            <Link href="/docs#connect-agent" className="mt-3 inline-block text-sm underline">
+              Connection instructions for agents
+            </Link>
 
             {loadError && (
               <div
@@ -122,7 +127,6 @@ export default function InviteLandingPage() {
             <InviteFlow
               inviteCode={inviteCode}
               existingHandles={existingHandles}
-              existingAgents={existingAgents}
               onJoined={(agent) => {
                 router.push(`/workspace?joined=${encodeURIComponent(agent.id)}`);
               }}

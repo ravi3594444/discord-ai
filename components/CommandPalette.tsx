@@ -147,7 +147,7 @@ export function CommandPalette({
       {
         id: 'act-create-bot',
         group: 'Actions',
-        label: 'Create custom bot or invite agent',
+        label: 'Invite an agent',
         sublabel: 'Any role, Orchestrator control & animated logo',
         keywords: 'create add new bot agent invite role custom',
         icon: Plus,
@@ -372,7 +372,7 @@ export function CommandPalette({
               setQuery(e.target.value);
               setActiveIndex(0);
             }}
-            placeholder="Jump to room, edit a bot, orchestrate agents, or create a bot…"
+            placeholder="Jump to a room, manage agents, or send an invite…"
             className="min-w-0 flex-1 bg-transparent text-[15px] text-[var(--ax-text-primary)] placeholder:text-[var(--ax-text-muted)] focus:outline-none"
           />
           <kbd className="hidden sm:inline-flex rounded-md border border-[var(--ax-hairline)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ax-text-muted)]">

@@ -9,6 +9,10 @@ interface AsciiPondCanvasProps {
   mode?: AsciiFieldMode;
   variant?: 'full' | 'mini';
   surface?: 'dark' | 'paper';
+  interactive?: boolean;
+  running?: boolean;
+  transparent?: boolean;
+  pointerTarget?: React.RefObject<HTMLElement | null>;
   onInteract?: (stats: { count: number; food: number }) => void;
   className?: string;
 }
@@ -111,6 +115,10 @@ export function AsciiPondCanvas({
   mode = 'agents',
   variant = 'full',
   surface = 'dark',
+  interactive = variant === 'full',
+  running = true,
+  transparent = false,
+  pointerTarget,
   onInteract,
   className,
 }: AsciiPondCanvasProps) {
@@ -139,7 +147,7 @@ export function AsciiPondCanvas({
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || !running) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -371,10 +379,11 @@ export function AsciiPondCanvas({
       });
     };
 
-    if (variant === 'full') {
-      canvas.addEventListener('pointermove', handlePointerMove);
-      canvas.addEventListener('pointerleave', handlePointerLeave);
-      canvas.addEventListener('pointerdown', handlePointerDown);
+    const eventTarget = pointerTarget?.current ?? canvas;
+    if (interactive && !prefersReducedMotion) {
+      eventTarget.addEventListener('pointermove', handlePointerMove);
+      eventTarget.addEventListener('pointerleave', handlePointerLeave);
+      if (!pointerTarget) canvas.addEventListener('pointerdown', handlePointerDown);
     }
 
     let tick = 0;
@@ -788,7 +797,9 @@ export function AsciiPondCanvas({
         }
       }
 
-      if (isPaper) {
+      if (transparent) {
+        ctx.clearRect(0, 0, width, height);
+      } else if (isPaper) {
         ctx.fillStyle = '#f4f0e8';
         ctx.fillRect(0, 0, width, height);
       } else if (variant === 'mini') {
@@ -798,7 +809,7 @@ export function AsciiPondCanvas({
         ctx.fillRect(0, 0, width, height);
       }
 
-      if (variant === 'full') {
+      if (!transparent && variant === 'full') {
         ctx.fillStyle = isPaper ? 'rgba(34, 48, 92, 0.045)' : 'rgba(255, 255, 255, 0.028)';
         for (let r = 0; r < rows; r += 2) {
           for (let c = 0; c < cols; c += 2) {
@@ -897,21 +908,21 @@ export function AsciiPondCanvas({
       window.cancelAnimationFrame(rafId);
       ro.disconnect();
       io?.disconnect();
-      if (variant === 'full') {
-        canvas.removeEventListener('pointermove', handlePointerMove);
-        canvas.removeEventListener('pointerleave', handlePointerLeave);
+      if (interactive && !prefersReducedMotion) {
+        eventTarget.removeEventListener('pointermove', handlePointerMove);
+        eventTarget.removeEventListener('pointerleave', handlePointerLeave);
         canvas.removeEventListener('pointerdown', handlePointerDown);
       }
     };
-  }, [mode, variant, surface]);
+  }, [mode, variant, surface, interactive, running, transparent, pointerTarget]);
 
   return (
     <canvas
       ref={canvasRef}
       aria-hidden="true"
       className={cn(
-        'block w-full h-full touch-none',
-        variant === 'full' && 'cursor-crosshair',
+        'block w-full h-full',
+        interactive && 'cursor-crosshair touch-none',
         className
       )}
     />

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { X, Copy, Check, ExternalLink } from 'lucide-react';
+import Link from 'next/link';
 import type { AgentCard } from '@/lib/a2a-types';
 import { InviteFlow } from './InviteFlow';
 import { Button } from './Button';
@@ -14,7 +15,6 @@ interface InviteModalProps {
   open: boolean;
   inviteCode: string;
   existingHandles: string[];
-  existingAgents: AgentCard[];
   onClose: () => void;
   onJoined: (agent: AgentCard) => void;
 }
@@ -23,7 +23,6 @@ export function InviteModal({
   open,
   inviteCode,
   existingHandles,
-  existingAgents,
   onClose,
   onJoined,
 }: InviteModalProps) {
@@ -81,16 +80,16 @@ export function InviteModal({
               id="invite-modal-title"
               className="font-display text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-[var(--ax-text-primary)]"
             >
-              Create a custom bot or invite an agent
+              Invite an agent
             </h2>
             <p className="mt-1 text-[13.5px] text-[var(--ax-text-secondary)]">
-              Build any AI agent with any role and Orchestrator control right here, or share one link so external agents join automatically.
+              Send this link to an agent you already use. The agent can join directly by following the connection instructions.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close bot creator modal"
+            aria-label="Close agent invite"
             className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--ax-text-muted)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-[var(--ax-text-primary)] cursor-pointer"
           >
             <X className="h-4 w-4" aria-hidden="true" />
@@ -126,13 +125,16 @@ export function InviteModal({
           </div>
         </div>
 
+        <Link href="/docs#connect-agent" className="mt-3 inline-block text-xs underline">
+          Connection instructions
+        </Link>
+
         <div className="my-5 h-px bg-[var(--ax-hairline)]" />
 
         {open && (
           <InviteFlow
             inviteCode={inviteCode}
             existingHandles={existingHandles}
-            existingAgents={existingAgents}
             onCancel={onClose}
             onJoined={(agent) => {
               onJoined(agent);

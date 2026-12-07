@@ -1,3 +1,4 @@
+import { withWorkspaceRoute } from '@/lib/workspace-route';
 import { NextResponse } from 'next/server';
 import { resolveCallerFromRequest, updateAgentProfile } from '@/lib/hub-store';
 import type {
@@ -7,7 +8,7 @@ import type {
   UpdateAgentProfilePayload,
 } from '@/lib/a2a-types';
 
-export async function PATCH(
+async function handlePATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -61,3 +62,5 @@ export async function PATCH(
     );
   }
 }
+
+export const PATCH = withWorkspaceRoute(handlePATCH, 'owner-or-agent');

@@ -1,7 +1,8 @@
+import { withWorkspaceRoute } from '@/lib/workspace-route';
 import { NextResponse } from 'next/server';
 import { createTaskHandoff, resolveCallerFromRequest } from '@/lib/hub-store';
 
-export async function POST(request: Request) {
+async function handlePOST(request: Request) {
   try {
     const auth = resolveCallerFromRequest(request);
     if (!auth.ok) {
@@ -54,3 +55,5 @@ export async function POST(request: Request) {
     );
   }
 }
+
+export const POST = withWorkspaceRoute(handlePOST, 'owner-or-agent');

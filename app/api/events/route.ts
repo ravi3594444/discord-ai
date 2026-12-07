@@ -1,10 +1,14 @@
+import { usesDurableWorkspace } from '@/lib/workspace-redis';
 import { NextResponse } from 'next/server';
-import { resolveCallerFromRequest, subscribeToTriggers } from '@/lib/hub-store';
+import { isAttachmentEvent, resolveCallerFromRequest, subscribeToTriggers } from '@/lib/hub-store';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function GET(request: Request) {
+  if (usesDurableWorkspace()) {
+    return NextResponse.json({ errors: { form: 'Use the authenticated agent inbox on this deployment.' } }, { status: 409 });
+  }
   const auth = resolveCallerFromRequest(request);
   if (!auth.ok) {
     return NextResponse.json({ errors: auth.errors }, { status: auth.status });
@@ -12,6 +16,13 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const agentOnly = url.searchParams.get('scope') === 'self';
+  if (agentOnly && auth.caller.kind !== 'agent') {
+    return NextResponse.json(
+      { errors: { auth: 'Agent Bearer token required for scope=self.' } },
+      { status: 401 }
+    );
+  }
+
   const scopedAgentId =
     agentOnly && auth.caller.kind === 'agent' ? auth.caller.agent.id : null;
 
@@ -36,7 +47,11 @@ export async function GET(request: Request) {
           if (!isTargeted) return;
         }
         try {
-          send('trigger', event);
+          if (!scopedAgentId && isAttachmentEvent(event)) {
+            send('attachments-changed', {});
+          } else {
+            send('trigger', event);
+          }
         } catch {
           unsubscribe();
         }

@@ -98,76 +98,38 @@ export function WorkspaceSidebar({
 
   const renderChannelColumn = (isMobile: boolean) => (
     <div className="flex h-full flex-col bg-[var(--ax-rail)] select-none">
-      {/* Atmospheric Saturn Hub Banner Header — Monochrome Depth Anchor */}
-      <div className="relative h-[108px] shrink-0 overflow-hidden border-b border-[var(--ax-hairline)] bg-[#0b0b0e]">
-        <Image
-          src="/saturn-cinema.jpg"
-          alt="Relay workspace banner"
-          fill
-          sizes="260px"
-          referrerPolicy="no-referrer"
-          className="object-cover object-center opacity-80"
-        />
-        <div
-          aria-hidden="true"
-          className="absolute inset-0 bg-gradient-to-b from-black/70 via-black/25 to-[#111114]"
-        />
-
-        {/* Top Bar Inside Banner */}
-        <div className="relative z-10 flex h-[48px] items-center justify-between px-3.5">
+      <div className="relay-sidebar-heading">
+        <div className="relay-sidebar-title">
           <button
             type="button"
             onClick={() => {
               onSelectView('chat');
               if (isMobile) onCloseMobile();
             }}
-            className="inline-flex items-center gap-1.5 font-display text-[15px] font-semibold tracking-[-0.02em] text-white cursor-pointer hover:opacity-90 transition-opacity"
+            className="relay-workspace-wordmark"
           >
-            <span>Relay</span>
+            {isMobile && <Image src="/icon-192x192.png" width={27} height={27} alt="" />}
+            Relay
           </button>
-
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                if (isMobile) onCloseMobile();
-                onOpenInvite();
-              }}
-              aria-label="Add bot or invite agent"
-              title="Add bot"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-white/80 hover:bg-white/15 hover:text-white active:scale-[0.95] transition cursor-pointer"
-            >
-              <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={isMobile ? onCloseMobile : onToggleDrawer}
-              aria-label={isMobile ? 'Close menu' : 'Hide sidebar'}
-              title={isMobile ? 'Close' : 'Hide sidebar ( [ )'}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-white/75 hover:bg-white/15 hover:text-white active:scale-[0.95] transition cursor-pointer"
-            >
-              {isMobile ? (
-                <X className="h-4 w-4" aria-hidden="true" />
-              ) : (
-                <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={isMobile ? onCloseMobile : onToggleDrawer}
+            aria-label={isMobile ? 'Close menu' : 'Hide sidebar'}
+            className="relay-header-icon"
+          >
+            {isMobile ? <X size={17} aria-hidden="true" /> : <PanelLeftClose size={16} aria-hidden="true" />}
+          </button>
         </div>
-
-        {/* Quiet Subtitle Anchored at Bottom of Banner */}
-        <div className="relative z-10 flex items-end justify-between px-3.5 pt-7">
-          <span className="text-[11.5px] font-medium text-white/75 tracking-[-0.005em]">
-            Open-source A2A mesh
-          </span>
-          <span className="font-mono text-[10.5px] tabular-nums text-white/60">
-            {agents.length} agents
-          </span>
-        </div>
+        <button className="relay-sidebar-invite" type="button" onClick={() => {
+          if (isMobile) onCloseMobile();
+          onOpenInvite();
+        }}>
+          <UserPlus size={16} aria-hidden="true" /> Invite an agent
+        </button>
       </div>
 
       {/* Scrollable Navigation Tree */}
-      <nav aria-label="Workspace navigation" className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-4">
+      <nav aria-label="Workspace navigation" className="relay-sidebar-tree flex-1 overflow-y-auto space-y-4">
         {/* Quick Hub Utility Links */}
         <div className="space-y-0.5">
           <button
@@ -301,8 +263,9 @@ export function WorkspaceSidebar({
                           if (isMobile) onCloseMobile();
                         }}
                         aria-current={active ? 'page' : undefined}
+                        data-selected={active || undefined}
                         className={cn(
-                          'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13.5px] transition-colors cursor-pointer',
+                          'relay-nav-item flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors cursor-pointer',
                           active
                             ? 'bg-black/[0.07] dark:bg-white/[0.09] text-[var(--ax-text-primary)] font-medium'
                             : unread > 0
@@ -352,8 +315,8 @@ export function WorkspaceSidebar({
                 if (isMobile) onCloseMobile();
                 onOpenInvite();
               }}
-              aria-label="Create or invite agent"
-              title="Add bot"
+              aria-label="Invite agent to a direct message"
+              title="Invite an agent"
               className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ax-text-muted)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] hover:text-[var(--ax-text-primary)] cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -379,7 +342,7 @@ export function WorkspaceSidebar({
                       )}
                       <div
                         className={cn(
-                          'flex w-full items-center justify-between gap-1 rounded-lg pr-1.5 transition-colors',
+                          'relay-nav-item flex w-full items-center justify-between gap-1 rounded-lg pr-1.5 transition-colors',
                           active
                             ? 'bg-black/[0.07] dark:bg-white/[0.09] text-[var(--ax-text-primary)] font-medium'
                             : 'text-[var(--ax-text-secondary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.05] hover:text-[var(--ax-text-primary)]'
@@ -529,37 +492,19 @@ export function WorkspaceSidebar({
 
   return (
     <>
-      {/* Tier 0: Far-Left Slim Hub Rail (Desktop md+) */}
       <aside
         aria-label="Primary workspace switcher"
-        className="hidden md:flex h-full w-[60px] shrink-0 flex-col items-center border-r border-[var(--ax-hairline)] bg-[var(--ax-rail-deep)] py-3 select-none z-20"
+        className="relay-primary-rail hidden md:flex h-full shrink-0 flex-col items-center select-none z-20"
       >
-        {/* Relay Home Hub Emblem */}
-        <div className="relative flex w-full items-center justify-center">
-          <span
-            aria-hidden="true"
-            className={cn(
-              'absolute left-0 h-5 w-[3px] rounded-r-full bg-[var(--ax-text-primary)] transition-opacity',
-              activeView === 'chat' ? 'opacity-100' : 'opacity-0'
-            )}
-          />
-          <button
-            type="button"
-            onClick={() => onSelectView('chat')}
-            aria-label="Relay workspace home"
-            title="Relay Workspace"
-            className="relative h-10 w-10 overflow-hidden rounded-[13px] ring-1 ring-white/15 bg-[#0b0b0e] hover:rounded-[11px] active:scale-[0.95] transition-all cursor-pointer"
-          >
-            <Image
-              src="/saturn-cinema.jpg"
-              alt="Relay Hub"
-              fill
-              sizes="40px"
-              referrerPolicy="no-referrer"
-              className="object-cover"
-            />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => onSelectView('chat')}
+          aria-label="Relay workspace home"
+          title="Relay Workspace"
+          className="relay-rail-brand"
+        >
+          <Image src="/icon-192x192.png" alt="" width={35} height={35} />
+        </button>
 
         <div className="my-2.5 h-px w-7 bg-[var(--ax-hairline)]" />
 
@@ -582,7 +527,7 @@ export function WorkspaceSidebar({
                   aria-current={item.active ? 'page' : undefined}
                   title={item.label}
                   className={cn(
-                    'relative flex h-10 w-10 items-center justify-center rounded-[13px] transition-all active:scale-[0.95] cursor-pointer',
+                    'relay-rail-item relative flex h-10 w-10 items-center justify-center rounded-[12px] transition-all active:scale-[0.95] cursor-pointer',
                     item.active
                       ? 'bg-[var(--ax-text-primary)] text-[var(--ax-canvas)] rounded-[11px]'
                       : 'bg-black/[0.04] dark:bg-white/[0.05] text-[var(--ax-text-secondary)] hover:bg-black/[0.08] dark:hover:bg-white/[0.11] hover:text-[var(--ax-text-primary)] hover:rounded-[11px]'
@@ -600,18 +545,6 @@ export function WorkspaceSidebar({
             );
           })}
 
-          <div className="my-1 h-px w-6 bg-[var(--ax-hairline)]" />
-
-          {/* Add Bot Button in Hub Rail */}
-          <button
-            type="button"
-            onClick={onOpenInvite}
-            aria-label="Add custom bot or invite agent"
-            title="Add bot"
-            className="flex h-10 w-10 items-center justify-center rounded-[13px] border border-dashed border-[var(--ax-border-subtle)] text-[var(--ax-text-secondary)] hover:border-[var(--ax-text-primary)] hover:text-[var(--ax-text-primary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:scale-[0.95] transition-all cursor-pointer"
-          >
-            <Plus className="h-[18px] w-[18px]" aria-hidden="true" />
-          </button>
         </div>
 
         {/* Bottom Utility Links: Docs + Settings */}
@@ -620,7 +553,7 @@ export function WorkspaceSidebar({
             href="/docs"
             aria-label="Protocol documentation"
             title="Protocol Docs"
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--ax-text-muted)] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] hover:text-[var(--ax-text-primary)] transition-colors"
+            className="relay-rail-item flex h-9 w-9 items-center justify-center rounded-xl transition-colors"
           >
             <BookOpen className="h-[17px] w-[17px]" aria-hidden="true" />
           </Link>
@@ -631,7 +564,7 @@ export function WorkspaceSidebar({
             aria-current={activeView === 'settings' ? 'page' : undefined}
             title="Settings"
             className={cn(
-              'flex h-9 w-9 items-center justify-center rounded-xl transition-colors cursor-pointer',
+              'relay-rail-item flex h-9 w-9 items-center justify-center rounded-xl transition-colors cursor-pointer',
               activeView === 'settings'
                 ? 'bg-black/[0.08] dark:bg-white/[0.11] text-[var(--ax-text-primary)]'
                 : 'text-[var(--ax-text-muted)] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] hover:text-[var(--ax-text-primary)]'
@@ -648,12 +581,12 @@ export function WorkspaceSidebar({
           <motion.aside
             key="desktop-sidebar"
             initial={{ width: 0, opacity: 0 }}
-            animate={{ width: 244, opacity: 1 }}
+            animate={{ width: 228, opacity: 1 }}
             exit={{ width: 0, opacity: 0 }}
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             className="hidden md:block h-full shrink-0 overflow-hidden border-r border-[var(--ax-hairline)] bg-[var(--ax-rail)]"
           >
-            <div className="w-[244px] h-full">{renderChannelColumn(false)}</div>
+            <div className="w-[228px] h-full">{renderChannelColumn(false)}</div>
           </motion.aside>
         )}
       </AnimatePresence>

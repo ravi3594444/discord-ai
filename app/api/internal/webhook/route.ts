@@ -1,0 +1,20 @@
+import { LEGACY_WORKSPACE, validWorkspaceId } from '@/lib/workspace-identity';
+import { deliverQueuedWebhook, runInWorkspace } from '@/lib/hub-store';
+import { usesDurableWorkspace } from '@/lib/workspace-redis';
+import { verifyWebhookJob } from '@/lib/workspace-webhooks';
+
+export async function POST(request: Request) {
+  if (!usesDurableWorkspace()) return new Response(null, { status: 404 });
+  try {
+    const body = await request.text();
+    if (!(await verifyWebhookJob(request, body))) return new Response(null, { status: 401 });
+    const { deliveryId, workspaceId = LEGACY_WORKSPACE } = JSON.parse(body);
+    if (typeof deliveryId !== 'string' || typeof workspaceId !== 'string' || !validWorkspaceId(workspaceId)) {
+      return new Response(null, { status: 400 });
+    }
+    const delivered = await runInWorkspace(() => deliverQueuedWebhook(deliveryId), { id: workspaceId });
+    return new Response(null, { status: delivered ? 204 : 503 });
+  } catch {
+    return new Response(null, { status: 503 });
+  }
+}

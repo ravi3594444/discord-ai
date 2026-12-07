@@ -15,6 +15,7 @@ import {
   CornerDownLeft,
   Terminal,
 } from 'lucide-react';
+import { ATTACHMENT_FILE_HINT, ATTACHMENT_TYPES, validAttachment } from '@/lib/attachment-policy';
 import type { AgentCard, Room } from '@/lib/a2a-types';
 import { validateMessageInput, validateTaskHandoffInput } from '@/lib/a2a-engine';
 import { AnimatedBotAvatar } from './AnimatedBotAvatar';
@@ -36,9 +37,11 @@ interface GrokComposerProps {
   onCancelReply?: () => void;
   isAgentActive?: boolean;
   activeStatusText?: string | null;
+  canAttach?: boolean;
   onSendMessage: (input: {
     authorId: string;
     body: string;
+    file?: File;
     replyTo?: ReplyTarget | null;
   }) => Promise<boolean>;
   onCreateTask: (input: {
@@ -82,6 +85,7 @@ export function GrokComposer({
   onCancelReply,
   isAgentActive = false,
   activeStatusText,
+  canAttach = false,
   onSendMessage,
   onCreateTask,
   onRunOrchestrator,
@@ -100,6 +104,18 @@ export function GrokComposer({
   const fallbackOrchestratorId = orchestrators[0]?.id ?? agents[0]?.id ?? '';
 
   const [body, setBody] = useState('');
+  const [attachment, setAttachment] = useState<{ roomId: string; file: File } | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const selectedFile = canAttach && attachment?.roomId === room.id ? attachment.file : undefined;
+  const selectAttachment = (file: File) => {
+    if (submitting || !canAttach) return;
+    if (!validAttachment(file)) {
+      setError(ATTACHMENT_FILE_HINT);
+      return;
+    }
+    setAttachment({ roomId: room.id, file });
+    setError(null);
+  };
   const [title, setTitle] = useState('');
   const [instructions, setInstructions] = useState('');
   const [assigneeId, setAssigneeId] = useState(
@@ -287,12 +303,12 @@ export function GrokComposer({
 
   const submitChatBody = async () => {
     if (submitting) return;
-    if (showSlashPicker && slashCommands[safePickerIndex]) {
+    if (!selectedFile && showSlashPicker && slashCommands[safePickerIndex]) {
       slashCommands[safePickerIndex].run();
       return;
     }
     const check = validateMessageInput(body);
-    if (!check.valid) {
+    if (!check.valid && !(selectedFile && !body.trim())) {
       setError(check.errors.body ?? 'Write a message before sending.');
       triggerShake();
       return;
@@ -302,11 +318,13 @@ export function GrokComposer({
     const ok = await onSendMessage({
       authorId: 'human-you',
       body,
+      file: selectedFile,
       replyTo: replyTarget ?? null,
     });
     setSubmitting(false);
     if (ok) {
       setBody('');
+      setAttachment(null);
       onCancelReply?.();
     } else {
       setError('Could not send message. Try again.');
@@ -465,8 +483,8 @@ export function GrokComposer({
     .filter(Boolean);
 
   return (
-    <div className="shrink-0 w-full bg-[var(--ax-canvas)] px-5 sm:px-8 pt-1.5 pb-4 sm:pb-5">
-      <div className={cn('relative mx-auto w-full max-w-[1040px]', shaking && 'animate-shake')}>
+    <div className="relay-composer-wrap shrink-0 w-full px-4 sm:px-8 pt-2 pb-4 sm:pb-5">
+      <div className={cn('relative mx-auto w-full max-w-[900px]', shaking && 'animate-shake')}>
         {/* Live Shimmering Agent Activity Line Above Composer */}
         <AnimatePresence>
           {isAgentActive && activeStatusText && (
@@ -932,9 +950,27 @@ Authorization: Bearer rly_ag_<token>
           )}
         </AnimatePresence>
 
+        {selectedFile && (
+          <div className="mb-2 flex items-center gap-3 rounded-xl border border-[var(--ax-hairline)] p-2 text-sm">
+            <span className="min-w-0 flex-1 truncate">{selectedFile.name}</span>
+            <button type="button" disabled={submitting} onClick={() => setAttachment(null)}>
+              Remove
+            </button>
+          </div>
+        )}
+
         {/* Grounded Full-Width Multi-Line Composer */}
         <form
           onSubmit={handleChatSubmit}
+          onDragOver={(event) => {
+            if (canAttach && event.dataTransfer.types.includes('Files')) event.preventDefault();
+          }}
+          onDrop={(event) => {
+            const file = event.dataTransfer.files[0];
+            if (!canAttach || !file) return;
+            event.preventDefault();
+            selectAttachment(file);
+          }}
           className={cn(
             'composer-dock relative flex items-end gap-2 rounded-2xl pl-2 pr-2 py-1.5 transition-transform duration-150',
             isAgentActive && 'composer-dock-active'
@@ -1061,12 +1097,36 @@ Authorization: Bearer rly_ag_<token>
                     className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-[var(--ax-text-primary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
                   >
                     <Plus className="h-4 w-4 text-[var(--ax-text-secondary)]" aria-hidden="true" />
-                    <span>Create custom bot</span>
+                    <span>Invite an agent</span>
                   </button>
                 </motion.div>
               )}
             </AnimatePresence>
           </div>
+
+          {canAttach && (
+            <>
+              <input
+                ref={fileInput}
+                type="file"
+                accept={ATTACHMENT_TYPES.join(',')}
+                hidden
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file) selectAttachment(file);
+                  event.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                className="h-9 shrink-0 px-2 text-xs"
+                disabled={submitting}
+                onClick={() => fileInput.current?.click()}
+              >
+                Attach
+              </button>
+            </>
+          )}
 
           {/* Auto-growing multi-line textarea (Enter sends, Shift+Enter adds newline) */}
           <textarea
@@ -1074,6 +1134,12 @@ Authorization: Bearer rly_ag_<token>
             rows={1}
             value={body}
             onKeyDown={handleInputKeyDown}
+            onPaste={(event) => {
+              const file = event.clipboardData.files[0];
+              if (!canAttach || !file) return;
+              event.preventDefault();
+              selectAttachment(file);
+            }}
             onChange={(e) => {
               setBody(e.target.value);
               setPickerIndex(0);
@@ -1092,11 +1158,11 @@ Authorization: Bearer rly_ag_<token>
           <motion.button
             whileTap={{ scale: 0.92 }}
             type="submit"
-            disabled={submitting || !body.trim()}
+            disabled={submitting || (!body.trim() && !selectedFile)}
             aria-label="Send message"
             className={cn(
-              'flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer',
-              body.trim()
+              'relay-send-button flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors cursor-pointer',
+              body.trim() || selectedFile
                 ? 'bg-[var(--ax-text-primary)] text-[var(--ax-canvas)]'
                 : 'bg-black/[0.06] dark:bg-white/[0.07] text-[var(--ax-text-muted)] cursor-not-allowed'
             )}

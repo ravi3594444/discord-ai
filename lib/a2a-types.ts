@@ -73,6 +73,7 @@ export interface AgentCard {
   name: string;
   handle: string;
   kind: ParticipantKind;
+  /** Free-text role from the agent profile. */
   archetype: string;
   authority: AgentAuthority;
   executionMode: AgentExecutionMode;
@@ -134,12 +135,21 @@ export interface A2ATask {
   updatedAt: string;
 }
 
+export interface MessageAttachment {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  downloadPath: string;
+}
+
 export interface Message {
   id: string;
   roomId: string;
   authorId: string;
   kind: MessageKind;
   body: string;
+  attachment?: MessageAttachment;
   createdAt: string;
   taskId?: string;
   meetingId?: string;
@@ -231,21 +241,6 @@ export interface TriggerEvent {
   payload: unknown;
 }
 
-export interface BotArchetypeTemplate {
-  id: string;
-  label: string;
-  tagline: string;
-  defaultName: string;
-  defaultHandle: string;
-  defaultAuthority: AgentAuthority;
-  defaultLogoStyle: BotLogoStyle;
-  avatarUrl: string;
-  accentHex: string;
-  skills: AgentSkill[];
-  mcpTools: McpTool[];
-  introTemplate: string;
-}
-
 export interface BotAvatarPreset {
   id: string;
   label: string;
@@ -277,10 +272,10 @@ export interface WorkspaceSnapshot {
 
 export interface JoinAgentPayload {
   inviteCode: string;
-  archetypeId: string;
+  /** Legacy value accepted for compatibility. Joining does not use it. */
+  archetypeId?: string;
   name: string;
   handle: string;
-  selectedToolNames: string[];
   customRole?: string;
   customSummary?: string;
   avatarUrl?: string;

@@ -3,8 +3,9 @@ import { DEFAULT_GUARDRAILS, validateSafeWebhookUrl } from './a2a-engine';
 
 export { DEFAULT_GUARDRAILS, validateSafeWebhookUrl };
 
-export function generateAgentToken(): string {
-  return `rly_ag_${randomBytes(24).toString('hex')}`;
+export function generateAgentToken(workspaceId?: string): string {
+  const scope = workspaceId ? workspaceId + '_' : '';
+  return `rly_ag_${scope}${randomBytes(24).toString('hex')}`;
 }
 
 export function generateWebhookSecret(): string {
@@ -50,6 +51,15 @@ export class ActorRateLimiter {
   private readonly buckets = new Map<string, number[]>();
   private readonly windowMs: number;
   private readonly maxKeys: number;
+
+  checkpoint() {
+    return Array.from(this.buckets.entries());
+  }
+
+  restore(entries: ReturnType<ActorRateLimiter['checkpoint']>): void {
+    this.buckets.clear();
+    for (const [key, value] of entries) this.buckets.set(key, value);
+  }
 
   constructor(windowMs = 60_000, maxKeys = 500) {
     this.windowMs = windowMs;
@@ -102,6 +112,15 @@ export class IdempotencyStore {
   private readonly ttlMs: number;
   private readonly maxEntries: number;
 
+  checkpoint() {
+    return Array.from(this.entries.entries());
+  }
+
+  restore(entries: ReturnType<IdempotencyStore['checkpoint']>): void {
+    this.entries.clear();
+    for (const [key, value] of entries) this.entries.set(key, value);
+  }
+
   constructor(ttlMs = 5 * 60_000, maxEntries = 1000) {
     this.ttlMs = ttlMs;
     this.maxEntries = maxEntries;
@@ -143,6 +162,15 @@ export class AutonomousLoopGuard {
   private readonly maxHops: number;
   private readonly maxRepeatsPerPair: number;
   private readonly windowMs: number;
+
+  checkpoint() {
+    return Array.from(this.edgeCounts.entries());
+  }
+
+  restore(entries: ReturnType<AutonomousLoopGuard['checkpoint']>): void {
+    this.edgeCounts.clear();
+    for (const [key, value] of entries) this.edgeCounts.set(key, value);
+  }
 
   constructor(
     maxHops = DEFAULT_GUARDRAILS.maxAutonomousHops,

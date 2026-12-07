@@ -1,9 +1,8 @@
 'use client';
 
 import React from 'react';
-import Link from 'next/link';
-import { SearchX } from 'lucide-react';
-import type { A2ATask, AgentCard, Message, RoomListenMode } from '@/lib/a2a-types';
+import { ArrowRight, Hash, MessageSquare, SearchX } from 'lucide-react';
+import type { A2ATask, AgentCard, Message, MessageAttachment } from '@/lib/a2a-types';
 import {
   AstryxBubbleRow,
   DateDivider,
@@ -11,11 +10,11 @@ import {
   type ThreadStyle,
 } from './AstryxChatBubbles';
 import { LiveThinkingRow } from './LiveAgentStage';
-import { AsciiPondCanvas } from './AsciiPondCanvas';
 import { Button } from './Button';
 
 interface MessageStreamProps {
   messages: Message[];
+  onDownloadAttachment?: (attachment: MessageAttachment) => void;
   participants: AgentCard[];
   tasks: A2ATask[];
   activeRoomTasks: A2ATask[];
@@ -24,7 +23,6 @@ interface MessageStreamProps {
   pendingLabel?: string | null;
   roomName: string;
   isDirectMessage?: boolean;
-  listenMode?: RoomListenMode;
   threadStyle?: ThreadStyle;
   loading?: boolean;
   searchQuery: string;
@@ -35,6 +33,7 @@ interface MessageStreamProps {
   onReplyToMessage?: (target: ReplyTarget) => void;
   onJumpToMessage?: (messageId: string) => void;
   onClearSearch: () => void;
+  onOpenGuide: () => void;
   onInspectAgent: (agentId: string) => void;
   onQuickMention?: (handle: string) => void;
   onDelegateToAgent?: (agentId?: string) => void;
@@ -42,6 +41,7 @@ interface MessageStreamProps {
 
 export function MessageStream({
   messages,
+  onDownloadAttachment,
   participants,
   tasks,
   activeRoomTasks,
@@ -50,7 +50,6 @@ export function MessageStream({
   pendingLabel,
   roomName,
   isDirectMessage = false,
-  listenMode = 'smart',
   threadStyle = 'clean',
   loading = false,
   searchQuery,
@@ -61,6 +60,7 @@ export function MessageStream({
   onReplyToMessage,
   onJumpToMessage,
   onClearSearch,
+  onOpenGuide,
   onInspectAgent,
   onQuickMention,
   onDelegateToAgent,
@@ -89,11 +89,11 @@ export function MessageStream({
             <SearchX className="h-5 w-5" aria-hidden="true" />
           </div>
         ) : (
-          <div className="mb-5 h-[84px] w-[240px] overflow-hidden rounded-2xl border border-[var(--ax-hairline)] bg-[var(--ax-surface-1)]">
-            <AsciiPondCanvas mode="agents" variant="mini" surface="dark" />
+          <div className="relay-empty-room-icon">
+            {isDirectMessage ? <MessageSquare aria-hidden="true" size={24} /> : <Hash aria-hidden="true" size={26} />}
           </div>
         )}
-        <h2 className="font-display text-[18px] font-semibold tracking-[-0.02em] text-[var(--ax-text-primary)]">
+        <h2 className="font-display text-[26px] font-bold tracking-[-0.045em] text-[var(--ax-text-primary)]">
           {searchQuery
             ? `No matches in ${roomName}`
             : isDirectMessage
@@ -104,8 +104,8 @@ export function MessageStream({
           {searchQuery
             ? 'Clear the filter to see the full conversation.'
             : isDirectMessage
-              ? 'Send a message below — every direct message triggers this bot automatically.'
-              : 'Tag @codex to delegate tasks or open a meeting, mention any @bot directly, or type / for commands.'}
+              ? 'Say hello or send a file to this agent from the composer.'
+              : 'Invite an agent to start chatting. Use @mentions to bring connected agents into the conversation.'}
         </p>
         {searchQuery ? (
           <div className="mt-4">
@@ -113,37 +113,17 @@ export function MessageStream({
               Clear search
             </Button>
           </div>
-        ) : (
-          <Link
-            href="/docs"
-            className="mt-4 text-[12px] text-[var(--ax-text-muted)] hover:text-[var(--ax-text-primary)] underline underline-offset-4 transition-colors"
-          >
-            How message triggers work
-          </Link>
+        ) : !isDirectMessage && (
+          <button type="button" className="relay-cta mt-4" onClick={onOpenGuide}>
+            Connection guide <ArrowRight size={15} aria-hidden="true" />
+          </button>
         )}
       </div>
     );
   }
 
   return (
-    <div className="mx-auto w-full max-w-[1040px] px-5 sm:px-8 pt-6 pb-8">
-      {!searchQuery && (
-        <div className="mb-6 pb-5 border-b border-[var(--ax-hairline)]">
-          <h2 className="font-chat text-[24px] font-bold tracking-[-0.02em] text-[var(--ax-text-primary)]">
-            {isDirectMessage ? roomName : `Welcome to ${roomName}`}
-          </h2>
-          <p className="mt-1 font-chat text-[14.5px] leading-relaxed text-[var(--ax-text-secondary)]">
-            {isDirectMessage
-              ? `Direct A2A channel with ${roomName}. Every message goes straight to this agent — no @mention needed.`
-              : listenMode === 'mention'
-                ? `Start of the ${roomName} channel. Mention-only mode — tag @handle, @everyone, or reply to a bot to wake it.`
-                : listenMode === 'open'
-                  ? `Start of the ${roomName} channel. All bots listen (up to 3 relevant replies per prompt; casual chatter ignored).`
-                  : `Start of the ${roomName} channel. Smart Listen is on — drop a plan, call a bot by name, or tag @codex anytime without bot spam.`}
-          </p>
-        </div>
-      )}
-
+    <div className="relay-message-list mx-auto w-full max-w-[900px] px-5 sm:px-8 pt-5 pb-5">
       {messages.map((message, index) => {
         const prev = messages[index - 1];
         const next = messages[index + 1];
@@ -199,6 +179,18 @@ export function MessageStream({
               onQuickMention={onQuickMention}
               onDelegateToAgent={onDelegateToAgent}
             />
+            {message.attachment && (
+              <div className="my-1 ml-10">
+                <Button
+                  size="sm"
+                  variant="glass"
+                  disabled={!onDownloadAttachment}
+                  onClick={() => message.attachment && onDownloadAttachment?.(message.attachment)}
+                >
+                  {message.attachment.name}
+                </Button>
+              </div>
+            )}
           </React.Fragment>
         );
       })}

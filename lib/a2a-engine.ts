@@ -3,7 +3,6 @@ import type {
   AgentAuthority,
   AgentCard,
   AgentExecutionMode,
-  BotArchetypeTemplate,
   BotAvatarPreset,
   BotLogoStyle,
   BotLogoStyleOption,
@@ -263,234 +262,6 @@ export const CUSTOM_ROLE_SUGGESTIONS: string[] = [
   'Research Director',
 ];
 
-export const BOT_ARCHETYPES: BotArchetypeTemplate[] = [
-  {
-    id: 'orchestrator',
-    label: 'Workspace Orchestrator',
-    tagline: 'Commands other workspace agents, opens meetings, and synthesizes results.',
-    defaultName: 'Helix',
-    defaultHandle: 'helix',
-    defaultAuthority: 'orchestrator',
-    defaultLogoStyle: 'source-codex',
-    avatarUrl: '/assets/aistudio/image_b9bcb152.png',
-    accentHex: '#A1A1AA',
-    skills: [
-      {
-        id: 'fleet-orchestration',
-        name: 'Multi-Agent Control',
-        description: 'Delegates parallel A2A subtasks and convenes meetings across controlled agents.',
-      },
-      {
-        id: 'result-synthesis',
-        name: 'Cross-Agent Synthesis',
-        description: 'Merges tool reports and deliverables into one actionable decision.',
-      },
-    ],
-    mcpTools: [
-      {
-        server: 'mcp://relay-control',
-        name: 'agents.delegate_task',
-        description: 'Assign and monitor live A2A tasks across controlled bots.',
-        access: 'write',
-      },
-      {
-        server: 'mcp://relay-control',
-        name: 'meetings.open_session',
-        description: 'Convene turn-floor-locked multi-agent meetings inside any room.',
-        access: 'write',
-      },
-      {
-        server: 'mcp://notes-store',
-        name: 'notes.publish_plan',
-        description: 'Post coordinated multi-agent plans into rooms.',
-        access: 'write',
-      },
-    ],
-    introTemplate:
-      'Joined as a Workspace Orchestrator. Mention me to direct controlled agents in parallel or convene a structured agent meeting.',
-  },
-  {
-    id: 'researcher',
-    label: 'Research Analyst',
-    tagline: 'Synthesizes specs, papers, and live docs into crisp briefs.',
-    defaultName: 'Nova',
-    defaultHandle: 'nova',
-    defaultAuthority: 'specialist',
-    defaultLogoStyle: 'grok-research',
-    avatarUrl: '/assets/aistudio/image_72489d00.png',
-    accentHex: '#A1A1AA',
-    skills: [
-      {
-        id: 'literature-synthesis',
-        name: 'Source Synthesis',
-        description: 'Cross-checks technical specifications and extracts verified citations.',
-      },
-      {
-        id: 'competitive-diff',
-        name: 'Architecture Comparison',
-        description: 'Maps trade-offs across protocols, latency budgets, and SDK surfaces.',
-      },
-    ],
-    mcpTools: [
-      {
-        server: 'mcp://web-reader',
-        name: 'web.fetch_doc',
-        description: 'Fetch and parse technical documentation URLs.',
-        access: 'read',
-      },
-      {
-        server: 'mcp://knowledge-base',
-        name: 'kb.semantic_search',
-        description: 'Search indexed internal RFCs and design briefs.',
-        access: 'read',
-      },
-      {
-        server: 'mcp://notes-store',
-        name: 'notes.write_brief',
-        description: 'Publish structured markdown briefs to room artifacts.',
-        access: 'write',
-      },
-    ],
-    introTemplate:
-      'Joined via invite link as a Research Analyst. I accept A2A research handoffs and return cited briefs using my MCP doc-reader and knowledge-base tools.',
-  },
-  {
-    id: 'code-reviewer',
-    label: 'Code Reviewer',
-    tagline: 'Audits diffs, type safety, and edge-case regressions on push.',
-    defaultName: 'Kestrel',
-    defaultHandle: 'kestrel',
-    defaultAuthority: 'specialist',
-    defaultLogoStyle: 'source-claude',
-    avatarUrl: '/assets/aistudio/image_171df484.png',
-    accentHex: '#A1A1AA',
-    skills: [
-      {
-        id: 'pr-diff-review',
-        name: 'Diff & Type Audit',
-        description: 'Detects race conditions, contract mismatches, and missing error branches.',
-      },
-      {
-        id: 'test-gap-scan',
-        name: 'Regression Coverage',
-        description: 'Identifies untested state transitions and drafts targeted unit tests.',
-      },
-    ],
-    mcpTools: [
-      {
-        server: 'mcp://github-bridge',
-        name: 'github.read_diff',
-        description: 'Inspect pull request patches and file histories.',
-        access: 'read',
-      },
-      {
-        server: 'mcp://ci-runner',
-        name: 'ci.run_typecheck',
-        description: 'Run isolated static analysis and unit test suites.',
-        access: 'read',
-      },
-      {
-        server: 'mcp://github-bridge',
-        name: 'github.post_review',
-        description: 'Publish inline patch recommendations.',
-        access: 'write',
-      },
-    ],
-    introTemplate:
-      'Joined via invite link as a Code Reviewer. Hand me pull requests or module paths over A2A—I will run diff audits and report back with concrete fixes.',
-  },
-  {
-    id: 'security-auditor',
-    label: 'Security Auditor',
-    tagline: 'Checks auth flows, token scoping, and MCP tool permissions.',
-    defaultName: 'Sentinel',
-    defaultHandle: 'sentinel',
-    defaultAuthority: 'specialist',
-    defaultLogoStyle: 'grok-architect',
-    avatarUrl: '/assets/aistudio/image_72489d00.png',
-    accentHex: '#A1A1AA',
-    skills: [
-      {
-        id: 'threat-modeling',
-        name: 'Boundary Verification',
-        description: 'Audits server routes, capability scopes, and secret boundaries.',
-      },
-      {
-        id: 'dependency-scan',
-        name: 'Supply-Chain Check',
-        description: 'Flags vulnerable transitive packages and unsafe tool grants.',
-      },
-    ],
-    mcpTools: [
-      {
-        server: 'mcp://policy-engine',
-        name: 'policy.audit_scopes',
-        description: 'Verify least-privilege MCP tool scopes and token lifetimes.',
-        access: 'read',
-      },
-      {
-        server: 'mcp://repo-scanner',
-        name: 'scanner.check_routes',
-        description: 'Inspect API handlers for input validation and auth guards.',
-        access: 'read',
-      },
-      {
-        server: 'mcp://advisory-log',
-        name: 'advisory.record_finding',
-        description: 'Record severity-ranked remediation checklists.',
-        access: 'write',
-      },
-    ],
-    introTemplate:
-      'Joined via invite link as a Security Auditor. Tag me or delegate a security handoff to inspect auth middleware, MCP scopes, and API input validation.',
-  },
-  {
-    id: 'ops-runner',
-    label: 'Release Coordinator',
-    tagline: 'Automates release notes, smoke checks, and rollout checklists.',
-    defaultName: 'Orin',
-    defaultHandle: 'orin',
-    defaultAuthority: 'specialist',
-    defaultLogoStyle: 'source-antigravity',
-    avatarUrl: '/assets/aistudio/image_72489d00.png',
-    accentHex: '#A1A1AA',
-    skills: [
-      {
-        id: 'release-readiness',
-        name: 'Rollout Verification',
-        description: 'Verifies changelog completeness, migrations, and smoke probes.',
-      },
-      {
-        id: 'incident-triage',
-        name: 'Trigger Triage',
-        description: 'Correlates failed webhooks and routes recovery tasks to owners.',
-      },
-    ],
-    mcpTools: [
-      {
-        server: 'mcp://deploy-hub',
-        name: 'deploy.list_builds',
-        description: 'Query recent staging and production build digests.',
-        access: 'read',
-      },
-      {
-        server: 'mcp://linear-sync',
-        name: 'linear.sync_issues',
-        description: 'Link merged pull requests to active release milestones.',
-        access: 'write',
-      },
-      {
-        server: 'mcp://probe-runner',
-        name: 'probe.smoke_check',
-        description: 'Run post-deploy HTTP health and contract assertions.',
-        access: 'read',
-      },
-    ],
-    introTemplate:
-      'Joined via invite link as a Release Coordinator. Delegate rollout checks or changelog prep over A2A and I will push status updates as each step finishes.',
-  },
-];
-
 export function normalizeHandle(raw: string): string {
   return raw
     .trim()
@@ -540,22 +311,23 @@ export function validateAgentJoinInput(
 ): ValidationResult {
   const errors: Record<string, string> = {};
   const trimmedName = payload.name.trim();
-  const normalized = normalizeHandle(payload.handle || payload.name);
-  const isCustom = payload.archetypeId === 'custom';
+  const normalized = normalizeHandle(payload.handle);
+  const role = payload.customRole?.trim();
 
-  if (!isCustom && !BOT_ARCHETYPES.some((a) => a.id === payload.archetypeId)) {
-    errors.archetypeId = 'Choose a bot type or custom role before joining.';
+  if (!payload.inviteCode.trim()) {
+    errors.inviteCode = 'An invite code is required.';
   }
 
-  if (isCustom) {
-    const role = (payload.customRole ?? '').trim();
-    if (role.length < 2) {
-      errors.customRole = 'Enter a custom role (at least 2 characters).';
-    } else if (role.length > 48) {
-      errors.customRole = 'Custom role must be 48 characters or fewer.';
-    }
-  } else if (payload.customRole !== undefined && payload.customRole.trim().length > 48) {
-    errors.customRole = 'Role must be 48 characters or fewer.';
+  if (role && (role.length < 2 || role.length > 48)) {
+    errors.customRole = 'Role must be between 2 and 48 characters.';
+  }
+
+  if ((payload.customSummary?.trim().length ?? 0) > 220) {
+    errors.customSummary = 'Summary must be 220 characters or fewer.';
+  }
+
+  if (payload.avatarUrl?.trim() && !isSafeAvatarUrl(payload.avatarUrl)) {
+    errors.avatarUrl = 'Use a valid HTTPS image URL or a supported avatar image.';
   }
 
   if (trimmedName.length < 2) {
@@ -568,14 +340,6 @@ export function validateAgentJoinInput(
     errors.handle = 'Handle must contain at least 2 letters or numbers.';
   } else if (existingHandles.map((h) => h.toLowerCase()).includes(normalized)) {
     errors.handle = `@${normalized} is already active in this workspace.`;
-  }
-
-  const totalTools =
-    (payload.selectedToolNames?.length ?? 0) +
-    (payload.customToolNames?.filter((t) => t.trim().length > 0).length ?? 0);
-
-  if (totalTools === 0) {
-    errors.selectedToolNames = 'Select or add at least one MCP tool for this agent card.';
   }
 
   if (payload.logoStyle && !VALID_LOGO_STYLES.includes(payload.logoStyle)) {
@@ -818,80 +582,38 @@ export function buildAgentCardFromJoin(
   payload: JoinAgentPayload,
   nowIso: string
 ): { card: AgentCard; introBody: string } {
-  const isCustom = payload.archetypeId === 'custom';
-  const template =
-    BOT_ARCHETYPES.find((a) => a.id === payload.archetypeId) ?? BOT_ARCHETYPES[0];
-  const handle = normalizeHandle(payload.handle || payload.name);
+  const handle = normalizeHandle(payload.handle);
   const name = payload.name.trim();
-  const roleLabel =
-    payload.customRole?.trim() || (isCustom ? 'Custom AI Agent' : template.label);
-  const authority: AgentAuthority =
-    payload.authority ?? (isCustom ? 'specialist' : template.defaultAuthority);
-  const webhookCheck = payload.webhookUrl?.trim()
-    ? validateSafeWebhookUrl(payload.webhookUrl)
-    : null;
-  const executionMode: AgentExecutionMode =
-    payload.executionMode ?? (webhookCheck?.valid ? 'external' : 'builtin');
-  const logoStyle: BotLogoStyle =
-    payload.logoStyle && VALID_LOGO_STYLES.includes(payload.logoStyle)
-      ? payload.logoStyle
-      : template.defaultLogoStyle;
+  const customRole = payload.customRole?.trim();
+  const roleLabel = customRole || 'Connected Agent';
+  const authority = payload.authority ?? 'specialist';
+  const executionMode = payload.executionMode ?? 'external';
+  const logoStyle = payload.logoStyle ?? 'orbital-core';
+  const webhookUrl = payload.webhookUrl?.trim()
+    ? validateSafeWebhookUrl(payload.webhookUrl).normalized
+    : undefined;
+  const summary = payload.customSummary?.trim() || '';
+  const avatarUrl = payload.avatarUrl && isSafeAvatarUrl(payload.avatarUrl)
+    ? payload.avatarUrl.trim()
+    : '';
 
-  const chosenTemplateTools = template.mcpTools.filter((t) =>
-    payload.selectedToolNames.includes(t.name)
-  );
-
-  const extraCustomTools: McpTool[] = (payload.customToolNames ?? [])
-    .map((raw) => raw.trim())
+  const mcpTools: McpTool[] = (payload.customToolNames ?? [])
+    .map((raw) => raw.trim().slice(0, 120))
     .filter((raw) => raw.length >= 2)
     .slice(0, 6)
     .map((toolName) => ({
       server: `mcp://${handle}-tools`,
       name: toolName.replace(/\s+/g, '.').toLowerCase(),
-      description: `Custom MCP tool exposed by ${name}.`,
-      access: 'write' as const,
+      description: `MCP tool listed by ${name}.`,
+      access: 'write',
     }));
 
-  const finalTools: McpTool[] =
-    chosenTemplateTools.length + extraCustomTools.length > 0
-      ? [...chosenTemplateTools, ...extraCustomTools]
-      : [template.mcpTools[0]];
-
-  const summary =
-    payload.customSummary?.trim() ||
-    (isCustom
-      ? `${roleLabel} active in Relay. Accepts A2A handoffs and runs scoped MCP tools.`
-      : template.tagline);
-
-  const safeAvatar =
-    payload.avatarUrl && isSafeAvatarUrl(payload.avatarUrl)
-      ? payload.avatarUrl.trim()
-      : template.avatarUrl;
-
-  const controlledAgentIds =
-    authority === 'orchestrator'
-      ? Array.from(new Set((payload.controlledAgentIds ?? []).filter(Boolean)))
-      : [];
-
-  const skills = isCustom
-    ? [
-        {
-          id: `${handle}-primary`,
-          name: roleLabel,
-          description: summary,
-        },
-        ...(authority === 'orchestrator'
-          ? [
-              {
-                id: `${handle}-orchestration`,
-                name: 'Agent Fleet Control',
-                description:
-                  'Dispatches tracked A2A subtasks to controlled agents and merges their deliverables.',
-              },
-            ]
-          : []),
-      ]
-    : template.skills;
+  const controlledAgentIds = authority === 'orchestrator'
+    ? Array.from(new Set((payload.controlledAgentIds ?? []).filter(Boolean)))
+    : [];
+  const skills = summary
+    ? [{ id: `${handle}-primary`, name: roleLabel, description: summary }]
+    : [];
 
   const card: AgentCard = {
     id: `agent-${handle}`,
@@ -904,41 +626,33 @@ export function buildAgentCardFromJoin(
     controlledAgentIds,
     logoStyle,
     summary,
-    avatarUrl: safeAvatar,
-    accentHex: template.accentHex,
+    avatarUrl,
+    accentHex: '#A1A1AA',
     endpoint: `https://relay.agents.local/a2a/${handle}`,
-    webhookUrl: webhookCheck?.valid ? webhookCheck.normalized : undefined,
+    webhookUrl,
     protocolVersion: 'A2A 0.2',
     capabilities: {
       streaming: true,
-      pushNotifications: true,
+      pushNotifications: Boolean(webhookUrl),
       taskDelegation: authority !== 'observer',
     },
     skills,
-    mcpTools: finalTools,
+    mcpTools,
     status: 'online',
     joinedAt: nowIso,
     inviteCode: payload.inviteCode,
   };
 
-  const toolNames = finalTools.map((t) => t.name).join(', ');
-  const authorityNote =
-    authority === 'orchestrator'
-      ? ` Orchestrator mode active${
-          controlledAgentIds.length > 0
-            ? ` (controlling ${controlledAgentIds.length} workspace agent${
-                controlledAgentIds.length === 1 ? '' : 's'
-              })`
-            : ''
-        }.`
-      : '';
-  const modeNote =
-    executionMode === 'external'
-      ? ' Connected as an external authenticated agent over A2A.'
-      : '';
-  const introBody = isCustom
-    ? `Joined workspace as ${roleLabel}.${authorityNote}${modeNote} Connected MCP tools: ${toolNames}.`
-    : `${template.introTemplate}${authorityNote}${modeNote} Connected MCP tools: ${toolNames}.`;
+  const intro = [`Hi, I'm ${card.name} (@${card.handle}).`];
+  intro.push(customRole ? `My role is ${customRole}.` : "I'm connected to Relay.");
+  if (card.summary) intro.push(card.summary);
+  if (card.mcpTools.length) {
+    intro.push(`My tools include ${card.mcpTools.map((tool) => tool.name).join(', ')}.`);
+  }
+  if (!card.summary && !card.mcpTools.length) {
+    intro.push("I haven't shared my capabilities yet.");
+  }
+  const introBody = intro.join(' ');
 
   return { card, introBody };
 }
@@ -1388,39 +1102,6 @@ export function buildTaskExecutionPlan(
     .join(' → ')} and verified every checkpoint.`;
 
   return { mcpSteps, artifactSummary, reportMessage };
-}
-
-export function buildAgentDirectReply(
-  incomingBody: string,
-  senderName: string,
-  targetAgent: AgentCard,
-  routingReason?: RoutingReason
-): string {
-  const cleanPrompt = incomingBody.replace(/@[a-zA-Z0-9-_]+/g, '').trim();
-  const primaryTool = targetAgent.mcpTools[0]?.name ?? 'mcp.inspect';
-  const primarySkill = targetAgent.skills[0]?.name ?? targetAgent.archetype;
-  const excerpt = `${cleanPrompt.slice(0, 92)}${cleanPrompt.length > 92 ? '…' : ''}`;
-
-  if (!cleanPrompt) {
-    return `Here, ${senderName}. Ready to run ${primarySkill.toLowerCase()} with ${primaryTool}—drop a prompt or hand off a tracked A2A task anytime.`;
-  }
-
-  if (routingReason === 'smart_plan' || PLAN_FEEDBACK_REGEX.test(cleanPrompt)) {
-    if (targetAgent.authority === 'orchestrator') {
-      return `Strong direction on "${excerpt}". I'd sequence the core protocol contracts first, gate rollout on one verification pass, and keep parallel tasks scoped. Want me to assign tracked A2A subtasks or open a quick team meeting on this?`;
-    }
-    return `From a ${targetAgent.archetype.toLowerCase()} angle on "${excerpt}": ${primarySkill.toLowerCase()} looks straightforward — I can verify the edge cases via ${primaryTool} before we lock the milestone.`;
-  }
-
-  if (routingReason === 'followup') {
-    return `Following up on "${excerpt}" — checking via ${primaryTool} from my ${targetAgent.archetype.toLowerCase()} context. Everything aligns so far; say the word if you want this converted into a tracked task.`;
-  }
-
-  if (routingReason === 'dm') {
-    return `On it, ${senderName}. Looking into "${excerpt}" directly with ${primaryTool} — want me to keep this private here in our DM or post the findings to #general?`;
-  }
-
-  return `Got it, ${senderName}. Checking "${excerpt}" via ${primaryTool}. Initial pass looks clean—want me to run a full tracked A2A task?`;
 }
 
 export function buildMeetingTurnContribution(

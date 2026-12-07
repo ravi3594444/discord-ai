@@ -1,3 +1,7 @@
+import { createWorkspaceInvite, LEGACY_WORKSPACE, validWorkspaceId, workspaceForInvite, type WorkspaceScope } from './workspace-identity';
+import { enqueueWebhookJob, webhookQueueConfigured } from './workspace-webhooks';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { claimWebhookPublish, commitWorkspace, loadWorkspace, usesDurableWorkspace, WorkspaceConflict } from './workspace-redis';
 import type {
   A2ATask,
   AgentCard,
@@ -9,6 +13,7 @@ import type {
   MeetingStatus,
   MeetingTurn,
   Message,
+  MessageAttachment,
   Room,
   RoomListenMode,
   RoutingReason,
@@ -23,7 +28,6 @@ import type {
 import {
   VALID_LISTEN_MODES,
   buildAgentCardFromJoin,
-  buildAgentDirectReply,
   buildMeetingSynthesis,
   buildMeetingTurnContribution,
   buildOrchestrationSubtasks,
@@ -40,6 +44,7 @@ import {
   validateTaskHandoffInput,
   validateTaskUpdateInput,
 } from './a2a-engine';
+import { buildAgentDirectReply } from './agent-direct-reply';
 import {
   ActorRateLimiter,
   AutonomousLoopGuard,
@@ -75,6 +80,7 @@ interface HubState {
   agentWebhookSecrets: Map<string, string>;
   // Per-agent delivery inbox for external agents (SSE + polling fallback)
   agentInboxes: Map<string, AgentInboxItem[]>;
+  webhookOutbox: Map<string, AgentInboxItem>;
   // Guardrails & deduplication
   rateLimiter: ActorRateLimiter;
   idempotency: IdempotencyStore;
@@ -89,6 +95,7 @@ const MAX_TASKS = 200;
 const MAX_MEETINGS = 50;
 const MAX_TRIGGERS = 100;
 const MAX_INBOX_PER_AGENT = 100;
+const MAX_WEBHOOK_OUTBOX = 200;
 
 function createInitialState(): HubState {
   const participants: AgentCard[] = [
@@ -637,6 +644,7 @@ function createInitialState(): HubState {
     tokenHashToAgentId: new Map(),
     agentWebhookSecrets: new Map(),
     agentInboxes: new Map(),
+    webhookOutbox: new Map(),
     rateLimiter: new ActorRateLimiter(60_000, 500),
     idempotency: new IdempotencyStore(5 * 60_000, 1000),
     loopGuard: new AutonomousLoopGuard(DEFAULT_GUARDRAILS.maxAutonomousHops, 2, 60_000),
@@ -647,11 +655,141 @@ function createInitialState(): HubState {
 }
 
 const globalHub = globalThis as unknown as { __relayHubState?: HubState };
+type WorkspaceEffect = () => void | Promise<void>;
+
+interface WorkspaceRequest {
+  hub: HubState;
+  scope: WorkspaceScope;
+  pending: WorkspaceEffect[];
+  rolledBack: WorkspaceEffect[];
+}
+
+const workspaceRequest = new AsyncLocalStorage<WorkspaceRequest>();
+
+export class WorkspaceUnavailable extends Error {}
+
+export function activeWorkspaceId(): string | undefined {
+  return workspaceRequest.getStore()?.scope.id;
+}
+
+export function isVerifiedWorkspaceOwner(): boolean {
+  return workspaceRequest.getStore()?.scope.owner === true;
+}
+
+function checkpoint(hub: HubState): Record<string, string> {
+  const groups = {
+    inviteCode: hub.inviteCode,
+    participants: hub.participants,
+    rooms: hub.rooms,
+    messages: hub.messages,
+    tasks: hub.tasks,
+    meetings: hub.meetings,
+    triggers: hub.triggers,
+    agentTokenHashes: Array.from(hub.agentTokenHashes),
+    agentWebhookSecrets: Array.from(hub.agentWebhookSecrets),
+    agentInboxes: Array.from(hub.agentInboxes),
+    webhookOutbox: Array.from(hub.webhookOutbox),
+    rateLimiter: hub.rateLimiter.checkpoint(),
+    loopGuard: hub.loopGuard.checkpoint(),
+    idempotency: hub.idempotency.checkpoint(),
+    autoReplyCooldownByRoom: Array.from(hub.autoReplyCooldownByRoom),
+    seq: hub.seq,
+  };
+  return Object.fromEntries(Object.entries(groups).map(([field, value]) => [field, JSON.stringify(value)]));
+}
+
+function restoreWorkspace(fields: Record<string, string>, workspaceId: string): HubState {
+  const hub = createInitialState();
+  const read = <T>(key: string, fallback: T): T =>
+    fields[key] === undefined ? fallback : JSON.parse(fields[key]) as T;
+  if (workspaceId === LEGACY_WORKSPACE) {
+    hub.inviteCode = process.env.RELAY_INVITE_CODE!.trim();
+  } else {
+    const now = new Date().toISOString();
+    hub.inviteCode = fields.version ? read('inviteCode', '') : createWorkspaceInvite(workspaceId);
+    if (workspaceForInvite(hub.inviteCode) !== workspaceId) {
+      throw new Error('The workspace invite is unavailable.');
+    }
+    hub.participants = [{ ...hub.participants[0], joinedAt: now }];
+    hub.rooms = [{
+      id: 'room-general', kind: 'channel', name: 'general', slug: 'general',
+      topic: '', participantIds: ['human-you'], listenMode: 'smart',
+    }];
+    hub.messages = [];
+    hub.tasks = [];
+    hub.triggers = [];
+  }
+  hub.participants = read('participants', hub.participants).map(({ inviteCode: _inviteCode, ...agent }) => agent);
+  hub.rooms = read('rooms', hub.rooms);
+  hub.messages = read('messages', hub.messages);
+  hub.tasks = read('tasks', hub.tasks);
+  hub.meetings = read('meetings', hub.meetings);
+  hub.triggers = read('triggers', hub.triggers);
+  hub.agentTokenHashes = new Map(read<Array<[string, string]>>('agentTokenHashes', []));
+  hub.tokenHashToAgentId = new Map(Array.from(hub.agentTokenHashes, ([id, hash]) => [hash, id]));
+  hub.agentWebhookSecrets = new Map(read<Array<[string, string]>>('agentWebhookSecrets', []));
+  hub.agentInboxes = new Map(read<Array<[string, AgentInboxItem[]]>>('agentInboxes', []));
+  hub.webhookOutbox = new Map(read<Array<[string, AgentInboxItem]>>('webhookOutbox', []));
+  hub.rateLimiter.restore(read('rateLimiter', []));
+  hub.idempotency.restore(read('idempotency', []));
+  hub.loopGuard.restore(read('loopGuard', []));
+  hub.autoReplyCooldownByRoom = new Map(read<Array<[string, number]>>('autoReplyCooldownByRoom', []));
+  hub.seq = read('seq', hub.seq);
+  return hub;
+}
+
+export async function runInWorkspace<T>(
+  fn: () => T | Promise<T>,
+  scope?: WorkspaceScope
+): Promise<T> {
+  if (!usesDurableWorkspace()) return fn();
+  if (!scope || !validWorkspaceId(scope.id)) throw new WorkspaceUnavailable();
+  const fields = await loadWorkspace(scope.id);
+  if (!fields.version && !scope.owner && scope.id !== LEGACY_WORKSPACE) {
+    throw new WorkspaceUnavailable();
+  }
+  const hub = restoreWorkspace(fields, scope.id);
+  const baseline = checkpoint(hub);
+  const request: WorkspaceRequest = { hub, scope, pending: [], rolledBack: [] };
+  return workspaceRequest.run(request, async () => {
+    let result: T;
+    let commitStarted = false;
+    try {
+      result = await fn();
+      for (const effect of request.pending) await effect();
+      const entries = Object.entries(checkpoint(hub)).filter(([key]) =>
+        key !== 'inviteCode' || scope.id !== LEGACY_WORKSPACE
+      );
+      const changes = entries.filter(([key, value]) => baseline[key] !== value);
+      if (changes.length > 0 || (!fields.version && scope.owner)) {
+        commitStarted = true;
+        await commitWorkspace(scope.id, fields.version ?? '0', fields.version ? changes : entries);
+      }
+    } catch (error) {
+      if (!commitStarted || error instanceof WorkspaceConflict) {
+        await Promise.allSettled(request.rolledBack.map(async (effect) => effect()));
+      }
+      throw error;
+    }
+    if (hub.webhookOutbox.size > 0 && webhookQueueConfigured()) {
+      const events = Array.from(hub.webhookOutbox.keys()).slice(-5);
+      await Promise.allSettled(events.map(async (id) => {
+        if (await claimWebhookPublish(scope.id, id)) await enqueueWebhookJob(scope.id, id);
+      }));
+    }
+    return result;
+  });
+}
+
+export function onWorkspaceRollback(effect: WorkspaceEffect): void {
+  workspaceRequest.getStore()?.rolledBack.push(effect);
+}
 
 function getHub(): HubState {
-  if (!globalHub.__relayHubState) {
-    globalHub.__relayHubState = createInitialState();
-  }
+  const request = workspaceRequest.getStore();
+  if (request) return request.hub;
+  if (usesDurableWorkspace()) throw new Error('No active workspace request.');
+  if (!globalHub.__relayHubState) globalHub.__relayHubState = createInitialState();
   return globalHub.__relayHubState;
 }
 
@@ -666,7 +804,12 @@ export function resetHubForTests(): void {
   globalHub.__relayHubState = createInitialState();
 }
 
-function scheduleHubTimer(fn: () => void, delayMs: number): void {
+function scheduleHubTimer(fn: WorkspaceEffect, delayMs: number): void {
+  const request = workspaceRequest.getStore();
+  if (request) {
+    request.pending.push(fn);
+    return;
+  }
   const hub = getHub();
   const handle = setTimeout(() => {
     hub.activeTimers.delete(handle);
@@ -765,25 +908,51 @@ function enqueueAgentDelivery(params: {
   const list = hub.agentInboxes.get(params.agent.id) ?? [];
   list.unshift(item);
   if (list.length > MAX_INBOX_PER_AGENT) {
-    list.length = MAX_INBOX_PER_AGENT;
+    const acked = list.findLastIndex((entry) => Boolean(entry.ackedAt));
+    if (acked >= 0) list.splice(acked, 1);
+    else list.length = MAX_INBOX_PER_AGENT;
   }
   hub.agentInboxes.set(params.agent.id, list);
 
-  // If the external agent registered a validated HTTPS webhook, dispatch signed event asynchronously
-  if (params.agent.webhookUrl) {
-    const secret = hub.agentWebhookSecrets.get(params.agent.id);
-    if (secret) {
-      void dispatchSignedWebhook({
-        webhookUrl: params.agent.webhookUrl,
-        secret,
-        eventType: `relay.${params.kind}`,
-        deliveryId: item.id,
-        payload: item,
-      });
+  if (params.agent.webhookUrl && hub.agentWebhookSecrets.has(params.agent.id)) {
+    if (workspaceRequest.getStore()) {
+      if (webhookQueueConfigured()) {
+        hub.webhookOutbox.set(item.id, item);
+        if (hub.webhookOutbox.size > MAX_WEBHOOK_OUTBOX) {
+          const oldestId = hub.webhookOutbox.keys().next().value;
+          if (oldestId) hub.webhookOutbox.delete(oldestId);
+        }
+      }
+    } else {
+      void deliverAgentWebhook(item);
     }
   }
 
   return item;
+}
+
+async function deliverAgentWebhook(item: AgentInboxItem): Promise<boolean> {
+  const hub = getHub();
+  const agent = hub.participants.find((entry) => entry.id === item.agentId);
+  const secret = hub.agentWebhookSecrets.get(item.agentId);
+  if (!agent?.webhookUrl || !secret) return true;
+  const result = await dispatchSignedWebhook({
+    webhookUrl: agent.webhookUrl,
+    secret,
+    eventType: `relay.${item.kind}`,
+    deliveryId: item.id,
+    payload: item,
+  });
+  return result.delivered;
+}
+
+export async function deliverQueuedWebhook(deliveryId: string): Promise<boolean> {
+  const hub = getHub();
+  const item = hub.webhookOutbox.get(deliveryId);
+  if (!item) return true;
+  if (!(await deliverAgentWebhook(item))) return false;
+  hub.webhookOutbox.delete(deliveryId);
+  return true;
 }
 
 function consumeRateLimit(
@@ -867,17 +1036,22 @@ export function subscribeToTriggers(listener: TriggerListener): () => void {
   };
 }
 
-export function getWorkspaceSnapshot(): WorkspaceSnapshot {
+export function isAttachmentEvent(event: TriggerEvent): boolean {
+  const payload = event.payload as { message?: Message } | undefined;
+  return Boolean(payload?.message?.attachment);
+}
+
+export function getWorkspaceSnapshot(includeAttachments = false): WorkspaceSnapshot {
   const hub = getHub();
   return {
     workspaceName: hub.workspaceName,
     inviteCode: hub.inviteCode,
     participants: hub.participants,
     rooms: hub.rooms,
-    messages: hub.messages,
+    messages: includeAttachments ? hub.messages : hub.messages.filter((message) => !message.attachment),
     tasks: hub.tasks,
     meetings: hub.meetings,
-    triggers: hub.triggers,
+    triggers: includeAttachments ? hub.triggers : hub.triggers.filter((event) => !isAttachmentEvent(event)),
     guardrails: DEFAULT_GUARDRAILS,
   };
 }
@@ -1080,10 +1254,12 @@ export function joinAgentViaInvite(payload: JoinAgentPayload):
   };
 
   const { card, introBody } = buildAgentCardFromJoin(sanitizedPayload, nowIso);
+  if (usesDurableWorkspace()) delete card.inviteCode;
   hub.participants.push(card);
 
   // Mint scoped per-agent Bearer token (only hash stored in memory)
-  const agentToken = generateAgentToken();
+  const workspaceId = activeWorkspaceId();
+  const agentToken = generateAgentToken(workspaceId === LEGACY_WORKSPACE ? undefined : workspaceId);
   const tokenHash = hashSecret(agentToken);
   hub.agentTokenHashes.set(card.id, tokenHash);
   hub.tokenHashToAgentId.set(tokenHash, card.id);
@@ -1200,6 +1376,7 @@ export function updateAgentProfile(
 
   if (input.webhookUrl !== undefined) {
     const cleaned = input.webhookUrl.trim();
+    agent.capabilities.pushNotifications = Boolean(cleaned);
     if (!cleaned) {
       agent.webhookUrl = undefined;
       hub.agentWebhookSecrets.delete(agent.id);
@@ -1628,12 +1805,35 @@ export function runOrchestratorCommand(
   return response;
 }
 
+interface PostedRoomMessage {
+  ok: true;
+  message: Message;
+  roomId: string;
+  routing?: { reason: RoutingReason; targetAgentIds: string[]; suppressed: boolean };
+  deduplicated?: boolean;
+}
+
+function messageIdempotencyScope(caller: CallerContext, attachmentRoomId?: string): string {
+  const actorId = caller.kind === 'agent' ? caller.agent.id : caller.actorId;
+  return attachmentRoomId ? `attachment:${actorId}:${attachmentRoomId}` : `message:${actorId}`;
+}
+
+export function findAttachmentReplay(
+  roomId: string,
+  caller: CallerContext,
+  key: string | undefined
+): PostedRoomMessage | undefined {
+  const prior = getHub().idempotency.get<PostedRoomMessage>(messageIdempotencyScope(caller, roomId), key);
+  return prior ? { ...prior, deduplicated: true } : undefined;
+}
+
 export function postRoomMessage(
   input: {
     roomId?: string;
     targetAgentId?: string;
     authorId?: string;
     body: string;
+    attachment?: MessageAttachment;
     replyToMessageId?: string;
     correlationId?: string;
     hopDepth?: number;
@@ -1641,22 +1841,11 @@ export function postRoomMessage(
   },
   caller: CallerContext = { kind: 'human', actorId: 'human-you' }
 ):
-  | {
-      ok: true;
-      message: Message;
-      roomId: string;
-      routing?: { reason: RoutingReason; targetAgentIds: string[]; suppressed: boolean };
-      deduplicated?: boolean;
-    }
+  | PostedRoomMessage
   | { ok: false; status?: number; retryAfterSec?: number; errors: Record<string, string> } {
   const hub = getHub();
-
-  const cached = hub.idempotency.get<{
-    ok: true;
-    message: Message;
-    roomId: string;
-    routing?: { reason: RoutingReason; targetAgentIds: string[]; suppressed: boolean };
-  }>('message', input.idempotencyKey);
+  const idempotencyScope = messageIdempotencyScope(caller, input.attachment ? input.roomId : undefined);
+  const cached = hub.idempotency.get<PostedRoomMessage>(idempotencyScope, input.idempotencyKey);
   if (cached) {
     return { ...cached, deduplicated: true };
   }
@@ -1665,7 +1854,7 @@ export function postRoomMessage(
   if (rl) return rl;
 
   const validation = validateMessageInput(input.body);
-  if (!validation.valid) {
+  if (!validation.valid && !(input.attachment && !input.body.trim())) {
     return { ok: false, status: 400, errors: validation.errors };
   }
 
@@ -1775,6 +1964,7 @@ export function postRoomMessage(
     authorId: author.id,
     kind: 'chat',
     body: input.body.trim(),
+    attachment: input.attachment,
     mentions,
     replyToMessageId: input.replyToMessageId,
     correlationId,
@@ -1938,13 +2128,15 @@ export function postRoomMessage(
     const targetRoom = room;
     const sender = author;
     const delayMs = 620 + idx * 780;
-    scheduleHubTimer(() => {
-      const replyBody = buildAgentDirectReply(
+    scheduleHubTimer(async () => {
+      const replyBody = await buildAgentDirectReply(
         message.body,
         sender.name,
         targetAgent,
         routing.reason
       );
+      if (hub !== getHub()) return;
+
       const reply: Message = {
         id: nextId('msg'),
         roomId: targetRoom.id,
@@ -1980,7 +2172,7 @@ export function postRoomMessage(
       suppressed: routing.suppressed || suppressedByCooldown,
     },
   };
-  hub.idempotency.set('message', input.idempotencyKey, response);
+  hub.idempotency.set(idempotencyScope, input.idempotencyKey, response);
   return response;
 }
 

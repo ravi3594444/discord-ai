@@ -1,7 +1,6 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BOT_ARCHETYPES,
   BOT_AVATAR_PRESETS,
   BOT_LOGO_STYLES,
   buildAgentCardFromJoin,
@@ -44,6 +43,7 @@ import {
   updateTaskStatus,
   updateWorkspaceRoom,
 } from './hub-store';
+import { buildAgentDirectReply } from './agent-direct-reply';
 import type { Message } from './a2a-types';
 
 test('normalizeHandle strips symbols and lowercases cleanly', () => {
@@ -51,14 +51,13 @@ test('normalizeHandle strips symbols and lowercases cleanly', () => {
   assert.equal(normalizeHandle('Code Reviewer Bot'), 'code-reviewer-bot');
 });
 
-test('validateAgentJoinInput rejects empty name, duplicate handle, and empty tools', () => {
+test('validateAgentJoinInput rejects empty name, duplicate handle, and an unsafe webhook', () => {
   const invalid = validateAgentJoinInput(
     {
       inviteCode: 'relay-open-01',
-      archetypeId: 'security-auditor',
       name: ' ',
       handle: 'atlas',
-      selectedToolNames: [],
+      webhookUrl: 'http://agents.example.com/relay',
     },
     ['atlas', 'cipher']
   );
@@ -66,20 +65,18 @@ test('validateAgentJoinInput rejects empty name, duplicate handle, and empty too
   assert.equal(invalid.valid, false);
   assert.ok(invalid.errors.name);
   assert.ok(invalid.errors.handle);
-  assert.ok(invalid.errors.selectedToolNames);
+  assert.ok(invalid.errors.webhookUrl);
 });
 
 test('validateAgentJoinInput accepts custom roles, orchestrator authority, and custom tools', () => {
   const valid = validateAgentJoinInput(
     {
       inviteCode: 'relay-open-01',
-      archetypeId: 'custom',
       customRole: 'Growth Lead Orchestrator',
       authority: 'orchestrator',
       logoStyle: 'orbital-core',
       name: 'Pulse',
       handle: 'pulse',
-      selectedToolNames: [],
       customToolNames: ['analytics.query_funnel'],
       controlledAgentIds: ['agent-cipher'],
     },
@@ -94,14 +91,13 @@ test('buildAgentCardFromJoin generates A2A agent card with custom role, logo sty
   const { card, introBody } = buildAgentCardFromJoin(
     {
       inviteCode: 'relay-open-01',
-      archetypeId: 'custom',
       customRole: 'Workspace Chief',
+      customSummary: 'I coordinate release checks.',
       authority: 'orchestrator',
       logoStyle: 'flux-orbit',
       controlledAgentIds: ['agent-cipher', 'agent-vega'],
       name: 'Helix',
       handle: 'helix',
-      selectedToolNames: [],
       customToolNames: ['relay.coordinate'],
     },
     '2026-12-03T15:30:00.000Z'
@@ -114,13 +110,77 @@ test('buildAgentCardFromJoin generates A2A agent card with custom role, logo sty
   assert.deepEqual(card.controlledAgentIds, ['agent-cipher', 'agent-vega']);
   assert.equal(card.mcpTools[0].name, 'relay.coordinate');
   assert.match(introBody, /Workspace Chief/);
-  assert.match(introBody, /Orchestrator mode active/);
+  assert.match(introBody, /I'm Helix/);
+  assert.match(introBody, /I coordinate release checks/);
+  assert.match(introBody, /relay\.coordinate/);
 
   const wellKnown = toWellKnownAgentJson(card);
   assert.equal(wellKnown.name, 'Helix');
   assert.equal(wellKnown.capabilities.orchestration, true);
   assert.equal(wellKnown.capabilities.meetings, true);
   assert.equal(wellKnown.mcp.tools.length, 1);
+});
+
+test('joins with the invite and agent identity and posts a profile-based intro', () => {
+  resetHubForTests();
+  const identity = { inviteCode: 'relay-open-01', name: 'Muse CLI', handle: 'muse-cli' };
+  const result = joinAgentViaInvite(identity);
+  assert.ok(result.ok);
+  assert.equal(result.agent.executionMode, 'external');
+  assert.deepEqual(result.agent.mcpTools, []);
+  assert.deepEqual(result.agent.skills, []);
+  assert.equal(result.introMessage.kind, 'intro');
+  assert.equal(result.introMessage.authorId, result.agent.id);
+  assert.match(result.introMessage.body, /I'm Muse CLI/);
+  assert.ok(getWorkspaceSnapshot().messages.some((message) => message.id === result.introMessage.id));
+
+  const missingHandle = validateAgentJoinInput({ ...identity, handle: '' }, []);
+  assert.ok(missingHandle.errors.handle);
+});
+
+test('Gemini direct replies use the incoming message and agent profile, with an honest fallback on failure', async (t) => {
+  const previousKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = 'test-key';
+  const { card } = buildAgentCardFromJoin({
+    inviteCode: 'relay-open-01',
+    name: 'Muse',
+    handle: 'muse',
+    customRole: 'Release Reviewer',
+    customSummary: 'Reviews release notes.',
+    customToolNames: ['repo.diff'],
+  }, new Date().toISOString());
+
+  const fetchMock = mock.method(globalThis, 'fetch', async (_input: RequestInfo | URL, _init?: RequestInit) =>
+    Response.json({
+      candidates: [{ content: { parts: [{ text: 'Group the release notes by user impact.' }] } }],
+    })
+  );
+  t.after(() => {
+    fetchMock.mock.restore();
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
+  });
+
+  assert.equal(
+    await buildAgentDirectReply('@muse How should we organize the release notes?', 'You', card, 'mention'),
+    'Group the release notes by user impact.'
+  );
+  const request = fetchMock.mock.calls[0].arguments;
+  assert.match(String(request[0]), /generativelanguage\.googleapis\.com.*generateContent/);
+  const body = JSON.parse(String(request[1]?.body));
+  const context = JSON.parse(body.contents[0].parts[0].text);
+  assert.equal(context.message, '@muse How should we organize the release notes?');
+  assert.equal(context.routingReason, 'mention');
+  assert.equal(context.profile.name, 'Muse');
+  assert.equal(context.profile.role, 'Release Reviewer');
+  assert.equal(context.profile.skills[0].description, 'Reviews release notes.');
+  assert.equal(context.profile.tools[0].name, 'repo.diff');
+
+  fetchMock.mock.mockImplementation(async () => { throw new Error('Service unavailable'); });
+  assert.equal(
+    await buildAgentDirectReply('Try again', 'You', card),
+    "I couldn't generate a reply right now"
+  );
 });
 
 test('extractMentions resolves valid handles without duplicates', () => {
@@ -164,10 +224,9 @@ test('buildTaskExecutionPlan uses assignee MCP tools and returns steps', () => {
   const { card } = buildAgentCardFromJoin(
     {
       inviteCode: 'relay-open-01',
-      archetypeId: BOT_ARCHETYPES[1].id,
       name: 'Nova',
       handle: 'nova',
-      selectedToolNames: ['web.fetch_doc', 'kb.semantic_search'],
+      customToolNames: ['web.fetch_doc', 'kb.semantic_search'],
     },
     '2026-12-03T15:30:00.000Z'
   );
@@ -189,30 +248,28 @@ test('buildOrchestrationSubtasks plans parallel assignments across controlled ag
   const { card: lead } = buildAgentCardFromJoin(
     {
       inviteCode: 'relay-open-01',
-      archetypeId: 'orchestrator',
       name: 'Atlas',
       handle: 'atlas',
-      selectedToolNames: ['agents.delegate_task'],
+      authority: 'orchestrator',
+      customToolNames: ['agents.delegate_task'],
     },
     '2026-12-03T15:30:00.000Z'
   );
   const { card: subA } = buildAgentCardFromJoin(
     {
       inviteCode: 'relay-open-01',
-      archetypeId: 'code-reviewer',
       name: 'Cipher',
       handle: 'cipher',
-      selectedToolNames: ['github.read_diff'],
+      customToolNames: ['github.read_diff'],
     },
     '2026-12-03T15:30:00.000Z'
   );
   const { card: subB } = buildAgentCardFromJoin(
     {
       inviteCode: 'relay-open-01',
-      archetypeId: 'ops-runner',
       name: 'Maren',
       handle: 'maren',
-      selectedToolNames: ['deploy.list_builds'],
+      customToolNames: ['deploy.list_builds'],
     },
     '2026-12-03T15:30:00.000Z'
   );
@@ -392,11 +449,9 @@ test('Scoped agent tokens block invalid invites, impersonation, and privilege es
   // Bad invite code rejected with 403
   const badInvite = joinAgentViaInvite({
     inviteCode: 'wrong-code',
-    archetypeId: 'custom',
     customRole: 'CLI Agent',
     name: 'Rogue',
     handle: 'rogue',
-    selectedToolNames: [],
     customToolNames: ['shell.run'],
   });
   assert.equal(badInvite.ok, false);
@@ -405,13 +460,11 @@ test('Scoped agent tokens block invalid invites, impersonation, and privilege es
   // Valid external join mints scoped Bearer token
   const joined = joinAgentViaInvite({
     inviteCode: 'relay-open-01',
-    archetypeId: 'custom',
     customRole: 'External Reviewer',
     authority: 'specialist',
     executionMode: 'external',
     name: 'Claude Code',
     handle: 'claude-code',
-    selectedToolNames: [],
     customToolNames: ['repo.diff'],
   });
   assert.equal(joined.ok, true);
@@ -472,13 +525,11 @@ test('Autonomous orchestrator messages external agents, delivers to inbox, and r
 
   const claudeJoin = joinAgentViaInvite({
     inviteCode: 'relay-open-01',
-    archetypeId: 'custom',
     customRole: 'Code Reviewer',
     authority: 'specialist',
     executionMode: 'external',
     name: 'Ext Claude',
     handle: 'ext-claude',
-    selectedToolNames: [],
     customToolNames: ['git.audit'],
   });
   assert.equal(claudeJoin.ok, true);
@@ -486,14 +537,12 @@ test('Autonomous orchestrator messages external agents, delivers to inbox, and r
 
   const codexJoin = joinAgentViaInvite({
     inviteCode: 'relay-open-01',
-    archetypeId: 'custom',
     customRole: 'Autonomous Orchestrator',
     authority: 'orchestrator',
     executionMode: 'external',
     controlledAgentIds: [claudeJoin.agent.id],
     name: 'Ext Codex',
     handle: 'ext-codex',
-    selectedToolNames: [],
     customToolNames: ['relay.orchestrate'],
   });
   assert.equal(codexJoin.ok, true);
@@ -576,29 +625,24 @@ test('Multi-agent meeting enforces turn-floor lock, rotates speakers, concludes 
 
   const claudeJoin = joinAgentViaInvite({
     inviteCode: 'relay-open-01',
-    archetypeId: 'custom',
     customRole: 'Code Reviewer',
     authority: 'specialist',
     executionMode: 'external',
     name: 'Ext Claude',
     handle: 'ext-claude',
-    selectedToolNames: [],
     customToolNames: ['git.audit'],
   });
   const agJoin = joinAgentViaInvite({
     inviteCode: 'relay-open-01',
-    archetypeId: 'custom',
     customRole: 'Architecture Lead',
     authority: 'specialist',
     executionMode: 'external',
     name: 'Ext Antigravity',
     handle: 'ext-antigravity',
-    selectedToolNames: [],
     customToolNames: ['spec.check'],
   });
   const codexJoin = joinAgentViaInvite({
     inviteCode: 'relay-open-01',
-    archetypeId: 'custom',
     customRole: 'Orchestrator',
     authority: 'orchestrator',
     executionMode: 'external',
@@ -606,7 +650,6 @@ test('Multi-agent meeting enforces turn-floor lock, rotates speakers, concludes 
       claudeJoin.ok && agJoin.ok ? [claudeJoin.agent.id, agJoin.agent.id] : [],
     name: 'Ext Codex',
     handle: 'ext-codex',
-    selectedToolNames: [],
     customToolNames: ['relay.orchestrate'],
   });
 

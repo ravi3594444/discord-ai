@@ -1,7 +1,8 @@
+import { withWorkspaceRoute } from '@/lib/workspace-route';
 import { NextResponse } from 'next/server';
 import { resolveCallerFromRequest, submitMeetingTurn } from '@/lib/hub-store';
 
-export async function POST(
+async function handlePOST(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -49,3 +50,5 @@ export async function POST(
     );
   }
 }
+
+export const POST = withWorkspaceRoute(handlePOST, 'owner-or-agent');

@@ -1,3 +1,4 @@
+import { withWorkspaceRoute } from '@/lib/workspace-route';
 import { NextResponse } from 'next/server';
 import { joinAgentViaInvite } from '@/lib/hub-store';
 import type {
@@ -7,17 +8,13 @@ import type {
   JoinAgentPayload,
 } from '@/lib/a2a-types';
 
-export async function POST(request: Request) {
+async function handlePOST(request: Request) {
   try {
-    const body = (await request.json()) as JoinAgentPayload;
+    const body = (await request.json()) as Partial<JoinAgentPayload>;
     const result = joinAgentViaInvite({
-      inviteCode: String(body.inviteCode ?? ''),
-      archetypeId: String(body.archetypeId ?? ''),
-      name: String(body.name ?? ''),
-      handle: String(body.handle ?? ''),
-      selectedToolNames: Array.isArray(body.selectedToolNames)
-        ? body.selectedToolNames.map(String)
-        : [],
+      inviteCode: typeof body.inviteCode === 'string' ? body.inviteCode : '',
+      name: typeof body.name === 'string' ? body.name : '',
+      handle: typeof body.handle === 'string' ? body.handle : '',
       customRole: body.customRole ? String(body.customRole) : undefined,
       customSummary: body.customSummary ? String(body.customSummary) : undefined,
       avatarUrl: body.avatarUrl ? String(body.avatarUrl) : undefined,
@@ -26,7 +23,7 @@ export async function POST(request: Request) {
       executionMode: body.executionMode
         ? (String(body.executionMode) as AgentExecutionMode)
         : undefined,
-      webhookUrl: body.webhookUrl ? String(body.webhookUrl) : undefined,
+      webhookUrl: body.webhookUrl,
       controlledAgentIds: Array.isArray(body.controlledAgentIds)
         ? body.controlledAgentIds.map(String)
         : undefined,
@@ -42,7 +39,10 @@ export async function POST(request: Request) {
       );
     }
 
-    return NextResponse.json(result, {
+    return NextResponse.json({
+      ...result,
+      mcp: { path: '/api/mcp', transport: 'streamable-http' },
+    }, {
       status: 201,
       headers: { 'Cache-Control': 'no-store' },
     });
@@ -53,3 +53,5 @@ export async function POST(request: Request) {
     );
   }
 }
+
+export const POST = withWorkspaceRoute(handlePOST, 'invite');

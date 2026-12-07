@@ -1,5 +1,6 @@
 'use client';
 
+import Image from 'next/image';
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -22,6 +23,8 @@ import {
   Sparkles,
   Check,
   ChevronDown,
+  CircleHelp,
+  Waves,
 } from 'lucide-react';
 import type {
   A2ATask,
@@ -53,16 +56,45 @@ import {
 } from './WorkspaceViews';
 import { useAuth } from './AuthProvider';
 import { InstallAppButton } from './InstallAppButton';
+import { AsciiPondCanvas } from './AsciiPondCanvas';
+import { WorkspaceArrival, WorkspaceGuide, WorkspaceOverview } from './WorkspaceExperience';
 import { cn } from '@/lib/utils';
 
 interface RelayWorkspaceProps {
   initialSnapshot: WorkspaceSnapshot;
   initialAgentJoined?: string;
+  durable?: boolean;
 }
 
-export function RelayWorkspace({
+export function RelayWorkspace(props: RelayWorkspaceProps) {
+  const { user, authReady, authBusy, authError, signInWithGoogle } = useAuth();
+
+  if (props.durable && !user) {
+    return (
+      <main className="relay-workspace relay-workspace-gate" data-theme="light">
+        <div className="relay-gate-form">
+          <span className="relay-gate-brand"><Image src="/icon-192x192.png" alt="" width={36} height={36} /> Relay</span>
+          <h1>Open your workspace</h1>
+          <p>Sign in to connect your agents, send messages, and share files in one place.</p>
+          {authReady ? (
+            <button type="button" className="relay-cta" disabled={authBusy} onClick={() => void signInWithGoogle()}>
+              {authBusy ? 'Signing in…' : 'Sign in with Google'}
+            </button>
+          ) : <p role="status">Checking your account…</p>}
+          {authError && <p role="alert">{authError}</p>}
+        </div>
+        <div className="relay-gate-art"><AsciiPondCanvas mode="koi" transparent /></div>
+      </main>
+    );
+  }
+
+  return <RelayWorkspaceSession key={props.durable ? user?.uid : 'local'} {...props} />;
+}
+
+function RelayWorkspaceSession({
   initialSnapshot,
   initialAgentJoined,
+  durable = false,
 }: RelayWorkspaceProps) {
   const {
     user,
@@ -78,11 +110,38 @@ export function RelayWorkspace({
   const [rooms, setRooms] = useState<Room[]>(initialSnapshot.rooms);
   const [messages, setMessages] = useState<Message[]>(initialSnapshot.messages);
   const [tasks, setTasks] = useState<A2ATask[]>(initialSnapshot.tasks);
+  const [attachmentRevision, setAttachmentRevision] = useState(0);
+  useEffect(() => {
+    if (!user || durable) {
+      return;
+    }
+    const controller = new AbortController();
+    void user.getIdToken().then(async (token) => {
+      const response = await fetch('/api/attachments', {
+        headers: { 'x-firebase-id-token': token },
+        signal: controller.signal,
+      });
+      if (!response.ok) return;
+      const attachments: Message[] = await response.json();
+      if (controller.signal.aborted) return;
+      setMessages((existing) => {
+        const byId = new Map(existing.map((message) => [message.id, message]));
+        for (const message of attachments) byId.set(message.id, message);
+        return Array.from(byId.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [attachmentRevision, durable, user]);
+
+  useEffect(() => () => {
+    setMessages((existing) => existing.filter((message) => !message.attachment));
+  }, [user]);
+
   const [meetings, setMeetings] = useState<MeetingSession[]>(
     initialSnapshot.meetings ?? []
   );
   const [triggers, setTriggers] = useState<TriggerEvent[]>(initialSnapshot.triggers);
-  const [inviteCode] = useState<string>(initialSnapshot.inviteCode);
+  const [inviteCode, setInviteCode] = useState<string>(initialSnapshot.inviteCode);
 
   const [activeView, setActiveView] = useState<WorkspaceViewId>('chat');
   const [activeRoomId, setActiveRoomId] = useState<string>('room-general');
@@ -102,7 +161,7 @@ export function RelayWorkspace({
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(Boolean(initialAgentJoined));
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(Boolean(initialAgentJoined));
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>(
     initialAgentJoined ? 'card' : 'members'
@@ -113,6 +172,9 @@ export function RelayWorkspace({
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [pondActive, setPondActive] = useState(false);
+  const chatPondTarget = useRef<HTMLDivElement>(null);
 
   const [composerMode, setComposerMode] = useState<ComposerMode>('chat');
   const [handoffTargetId, setHandoffTargetId] = useState<string | undefined>(undefined);
@@ -126,7 +188,7 @@ export function RelayWorkspace({
 
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
-  const [connectionState, setConnectionState] = useState<'connected' | 'reconnecting' | 'offline'>('connected');
+  const [connectionState, setConnectionState] = useState<'connected' | 'reconnecting' | 'offline'>(durable ? 'reconnecting' : 'connected');
   const [reconnectNonce, setReconnectNonce] = useState(0);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
   const [reactionsByMessage, setReactionsByMessage] = useState<Record<string, string[]>>({});
@@ -195,6 +257,16 @@ export function RelayWorkspace({
     applyTheme(theme === 'dark' ? 'light' : 'dark');
   }, [applyTheme, theme]);
 
+  function togglePond() {
+    const next = !pondActive;
+    setPondActive(next);
+    try {
+      window.localStorage.setItem('relay-ascii-background', next ? 'on' : 'off');
+    } catch {
+      // The background can still be changed in this tab.
+    }
+  }
+
   const applyThreadStyle = useCallback(
     (next: ThreadStyle) => {
       setThreadStyle(next);
@@ -211,11 +283,12 @@ export function RelayWorkspace({
   useEffect(() => {
     try {
       const savedTheme = window.localStorage.getItem('relay-theme');
+      document.documentElement.classList.toggle('dark', savedTheme !== 'light');
       if (savedTheme === 'light' || savedTheme === 'dark') {
-        document.documentElement.classList.toggle('dark', savedTheme === 'dark');
-        if (savedTheme !== 'dark') {
-          queueMicrotask(() => setTheme(savedTheme));
-        }
+        queueMicrotask(() => setTheme(savedTheme));
+      }
+      if (window.localStorage.getItem('relay-ascii-background') === 'on') {
+        queueMicrotask(() => setPondActive(true));
       }
       const savedThreadStyle = window.localStorage.getItem('relay-thread-style');
       if (savedThreadStyle === 'clean' || savedThreadStyle === 'bubbles') {
@@ -321,8 +394,70 @@ export function RelayWorkspace({
     };
   }, []);
 
+  // Serverless hosts use conditional refreshes. Local instances still use SSE.
+  useEffect(() => {
+    if (!durable || !user) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let revision: string | null = null;
+    let delay = 2000;
+    let running = false;
+
+    async function refresh() {
+      if (controller.signal.aborted || document.hidden || !navigator.onLine || running) return;
+      running = true;
+      try {
+        const headers = new Headers({ 'x-firebase-id-token': await user!.getIdToken() });
+        if (revision) headers.set('If-None-Match', revision);
+        const response = await fetch('/api/state', { headers, signal: controller.signal });
+        if (response.status === 304) {
+          delay = Math.min(delay * 2, 15000);
+          setConnectionState('connected');
+          return;
+        }
+        if (!response.ok) throw new Error('Workspace refresh failed.');
+        const snapshot: WorkspaceSnapshot = await response.json();
+        if (controller.signal.aborted) return;
+        revision = response.headers.get('etag');
+        delay = 2000;
+        setParticipants(snapshot.participants);
+        setRooms(snapshot.rooms);
+        setMessages(snapshot.messages);
+        setTasks(snapshot.tasks);
+        setMeetings(snapshot.meetings);
+        setTriggers(snapshot.triggers);
+        setInviteCode(snapshot.inviteCode);
+        setConnectionState('connected');
+        if (snapshot.messages.at(-1)?.authorId !== 'human-you') clearPendingState();
+      } catch {
+        if (!controller.signal.aborted) setConnectionState('reconnecting');
+        delay = Math.min(delay * 2, 15000);
+      } finally {
+        running = false;
+        if (!controller.signal.aborted && !document.hidden && navigator.onLine) {
+          timer = setTimeout(() => void refresh(), delay);
+        }
+      }
+    }
+
+    const wake = () => {
+      clearTimeout(timer);
+      void refresh();
+    };
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('online', wake);
+    void refresh();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('online', wake);
+    };
+  }, [durable, user, clearPendingState, reconnectNonce]);
+
   // Real Server-Sent Events connection — zero polling
   useEffect(() => {
+    if (durable) return;
     let source: EventSource | null = null;
     let closed = false;
 
@@ -330,8 +465,13 @@ export function RelayWorkspace({
       if (closed) return;
       source = new EventSource('/api/events');
 
+      const refreshAttachments = () => {
+        if (!closed) setAttachmentRevision((revision) => revision + 1);
+      };
+      source.addEventListener('attachments-changed', refreshAttachments);
       source.onopen = () => {
         if (!closed) setConnectionState('connected');
+        refreshAttachments();
       };
 
       source.onerror = () => {
@@ -506,7 +646,7 @@ export function RelayWorkspace({
       closed = true;
       source?.close();
     };
-  }, [markMessageAsLiveStream, clearPendingState, reconnectNonce]);
+  }, [markMessageAsLiveStream, clearPendingState, reconnectNonce, durable]);
 
   const effectiveParticipants = useMemo(() => {
     if (!user) return participants;
@@ -542,6 +682,31 @@ export function RelayWorkspace({
     () => effectiveParticipants.filter((p) => p.kind === 'agent'),
     [effectiveParticipants]
   );
+
+  const connectedAgent = agents.find((agent) => agent.executionMode === 'external');
+  const guidePreference = user ? `relay-connection-guide:${user.uid}` : null;
+
+  useEffect(() => {
+    if (!durable || !guidePreference || !inviteCode || connectedAgent || initialAgentJoined) return;
+    try {
+      if (window.localStorage.getItem(guidePreference)) return;
+    } catch {
+      // Keep first-run setup available when browser storage is blocked.
+    }
+    const frame = requestAnimationFrame(() => setGuideOpen(true));
+    return () => cancelAnimationFrame(frame);
+  }, [connectedAgent, durable, guidePreference, initialAgentJoined, inviteCode]);
+
+  function closeGuide() {
+    if (guidePreference) {
+      try {
+        window.localStorage.setItem(guidePreference, '1');
+      } catch {
+        // Closing the guide only requires local UI state.
+      }
+    }
+    setGuideOpen(false);
+  }
 
   const dmPeerAgent =
     activeRoom.kind === 'dm'
@@ -687,11 +852,17 @@ export function RelayWorkspace({
     setComposerMode('orchestrate');
   }, []);
 
+  const workspaceFetch = async (input: string, init: RequestInit) => {
+    const headers = new Headers(init.headers);
+    if (durable && user) headers.set('x-firebase-id-token', await user.getIdToken());
+    return fetch(input, { ...init, headers });
+  };
+
   const handleCreateRoom = async (
     name: string
   ): Promise<{ ok: boolean; error?: string }> => {
     try {
-      const res = await fetch('/api/rooms', {
+      const res = await workspaceFetch('/api/rooms', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name }),
@@ -728,7 +899,7 @@ export function RelayWorkspace({
     );
 
     try {
-      const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}`, {
+      const res = await workspaceFetch(`/api/rooms/${encodeURIComponent(roomId)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ listenMode }),
@@ -772,26 +943,42 @@ export function RelayWorkspace({
   const handleSendMessage = async (input: {
     authorId: string;
     body: string;
+    file?: File;
     replyTo?: ReplyTarget | null;
   }): Promise<boolean> => {
     isNearBottomRef.current = true;
     setShowJumpToBottom(false);
 
     try {
-      const res = await fetch('/api/messages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          roomId: activeRoom.id,
-          authorId: input.authorId,
-          body: input.body,
-          replyToMessageId: input.replyTo?.messageId,
-        }),
-      });
+      let res: Response;
+      if (input.file) {
+        if (!user) return false;
+        const form = new FormData();
+        form.set('file', input.file);
+        form.set('roomId', activeRoom.id);
+        form.set('body', input.body);
+        if (input.replyTo) form.set('replyToMessageId', input.replyTo.messageId);
+        res = await fetch('/api/attachments', {
+          method: 'POST',
+          headers: { 'x-firebase-id-token': await user.getIdToken() },
+          body: form,
+        });
+      } else {
+        res = await workspaceFetch('/api/messages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            roomId: activeRoom.id,
+            authorId: input.authorId,
+            body: input.body,
+            replyToMessageId: input.replyTo?.messageId,
+          }),
+        });
+      }
       if (!res.ok) {
         clearPendingState();
         const errData = await res.json().catch(() => null);
-        showToast(errData?.error ?? 'Message failed to send — please try again.', 'error');
+        showToast(errData?.errors?.body ?? errData?.error ?? 'Message failed to send — please try again.', 'error');
         return false;
       }
       const data = await res.json();
@@ -845,7 +1032,7 @@ export function RelayWorkspace({
     setShowJumpToBottom(false);
 
     try {
-      const res = await fetch('/api/tasks', {
+      const res = await workspaceFetch('/api/tasks', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -891,7 +1078,7 @@ export function RelayWorkspace({
     setShowJumpToBottom(false);
 
     try {
-      const res = await fetch('/api/orchestrate', {
+      const res = await workspaceFetch('/api/orchestrate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -936,7 +1123,7 @@ export function RelayWorkspace({
     setShowJumpToBottom(false);
 
     try {
-      const res = await fetch('/api/meetings', {
+      const res = await workspaceFetch('/api/meetings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -984,7 +1171,7 @@ export function RelayWorkspace({
     status: MeetingStatus
   ) => {
     try {
-      const res = await fetch(`/api/meetings/${encodeURIComponent(meetingId)}`, {
+      const res = await workspaceFetch(`/api/meetings/${encodeURIComponent(meetingId)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status }),
@@ -1020,7 +1207,7 @@ export function RelayWorkspace({
     updates: UpdateAgentProfilePayload
   ): Promise<{ ok: boolean; error?: string }> => {
     try {
-      const res = await fetch(`/api/agents/${encodeURIComponent(agentId)}`, {
+      const res = await workspaceFetch(`/api/agents/${encodeURIComponent(agentId)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -1050,7 +1237,19 @@ export function RelayWorkspace({
     }
   };
 
+  const handleOpenInvite = () => {
+    if (!inviteCode) {
+      showToast('Your invite link is available when the workspace finishes loading.');
+      return;
+    }
+    setInviteModalOpen(true);
+  };
+
   const handleCopyInviteLink = useCallback(async () => {
+    if (!inviteCode) {
+      showToast('Your invite link is available when the workspace finishes loading.');
+      return;
+    }
     const url =
       typeof window !== 'undefined'
         ? `${window.location.origin}/invite/${inviteCode}`
@@ -1096,8 +1295,9 @@ export function RelayWorkspace({
   };
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-[var(--ax-canvas)] text-[var(--ax-text-primary)]">
-      {/* Tier 0 + Tier 1: Slim Hub Rail + Saturn-Banner Channel Sidebar */}
+    <div className="relay-workspace flex h-dvh w-full overflow-hidden bg-[var(--ax-canvas)] text-[var(--ax-text-primary)]" data-theme={theme}>
+      <WorkspaceArrival />
+
       <WorkspaceSidebar
         rooms={rooms}
         participants={effectiveParticipants}
@@ -1118,14 +1318,14 @@ export function RelayWorkspace({
         onToggleDrawer={() => setDrawerOpen((prev) => !prev)}
         mobileOpen={mobileNavOpen}
         onCloseMobile={() => setMobileNavOpen(false)}
-        onOpenInvite={() => setInviteModalOpen(true)}
+        onOpenInvite={handleOpenInvite}
         onNotify={showToast}
       />
 
       {/* Tier 2: Main Channel Stage */}
-      <main className="workspace-stage-surface relative flex min-w-0 flex-1 flex-col bg-[var(--ax-canvas)]">
+      <main className="workspace-stage-surface relay-chat-stage relative flex min-w-0 flex-1 flex-col">
         {/* Crisp 52px Top Header with Channel Topic + Inline Search + Members Toggle */}
-        <header className="shrink-0 min-h-[52px] pt-[env(safe-area-inset-top)] border-b border-[var(--ax-hairline)] bg-[var(--ax-canvas)]/90 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between gap-4 z-20">
+        <header className="relay-chat-header shrink-0 flex items-center justify-between gap-2 z-20">
           <div className="flex items-center gap-2.5 min-w-0">
             {!drawerOpen && (
               <button
@@ -1152,7 +1352,7 @@ export function RelayWorkspace({
                       setMobileInspectorOpen(true);
                     }
                   }}
-                  className="inline-flex items-center gap-2 shrink-0 rounded-lg py-1 px-1.5 -ml-1.5 hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors cursor-pointer"
+                  className="relay-room-title min-w-0 inline-flex items-center gap-2.5 rounded-lg py-1 cursor-pointer"
                 >
                   {dmPeerAgent ? (
                     <AnimatedBotAvatar
@@ -1164,26 +1364,12 @@ export function RelayWorkspace({
                       showStatusLight={false}
                     />
                   ) : (
-                    <Hash
-                      className="h-4 w-4 shrink-0 text-[var(--ax-text-muted)]"
-                      aria-hidden="true"
-                    />
+                    <span className="relay-room-hash"><Hash size={18} aria-hidden="true" /></span>
                   )}
-                  <h1 className="font-display text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--ax-text-primary)] whitespace-nowrap">
+                  <h1 className="font-display text-[18px] font-bold tracking-[-0.035em] text-[var(--ax-text-primary)] truncate">
                     {activeRoom.name}
                   </h1>
                 </button>
-                {activeRoom.topic && (
-                  <>
-                    <span
-                      aria-hidden="true"
-                      className="hidden lg:block h-3.5 w-px shrink-0 bg-[var(--ax-hairline)]"
-                    />
-                    <p className="hidden lg:block text-[12.5px] text-[var(--ax-text-muted)] truncate">
-                      {activeRoom.topic}
-                    </p>
-                  </>
-                )}
               </div>
             ) : activeView === 'agents' ? (
               <div className="flex items-center gap-2 min-w-0">
@@ -1212,6 +1398,29 @@ export function RelayWorkspace({
           {/* Right Header Controls: Channel Listen Mode + Members Toggle + Inline Search Input */}
           <div className="flex items-center gap-2 shrink-0">
             <InstallAppButton variant="workspace" />
+            <button
+              type="button"
+              className="relay-header-icon"
+              onClick={() => setGuideOpen(true)}
+              aria-label="Open connection guide"
+              title="Connection guide"
+            >
+              <CircleHelp size={18} aria-hidden="true" />
+            </button>
+
+            {activeView === 'chat' && (
+              <button
+                type="button"
+                aria-label="ASCII pond background"
+                aria-pressed={pondActive}
+                title={pondActive ? 'Use plain background' : 'Show ASCII pond'}
+                className="relay-header-icon relay-pond-toggle"
+                onClick={togglePond}
+              >
+                <Waves size={17} aria-hidden="true" />
+                <span className="hidden lg:inline">Pond</span>
+              </button>
+            )}
 
             {activeView === 'chat' && activeRoom.kind === 'channel' && (
               <div ref={listenMenuRef} className="relative">
@@ -1341,7 +1550,7 @@ export function RelayWorkspace({
 
             {/* Inline Channel Search Input (Desktop sm+) */}
             {activeView === 'chat' ? (
-              <div className="relative hidden sm:flex items-center">
+              <div className="relay-room-search relative hidden sm:flex items-center">
                 <input
                   type="text"
                   value={searchQuery}
@@ -1412,7 +1621,7 @@ export function RelayWorkspace({
                   <span className="truncate">
                     {connectionState === 'offline'
                       ? 'You appear to be offline — messages will resume when reconnected.'
-                      : 'Reconnecting to live stream…'}
+                      : durable ? 'Loading your workspace…' : 'Reconnecting to live stream…'}
                   </span>
                 </span>
                 <button
@@ -1506,13 +1715,42 @@ export function RelayWorkspace({
         {/* Main Workspace Stage */}
         {activeView === 'chat' ? (
           <>
-            <div className="relative flex-1 min-h-0">
+            <div
+              ref={chatPondTarget}
+              className="relay-chat-thread relative flex-1 min-h-0"
+              data-pond-active={pondActive}
+            >
+              <div className="relay-chat-pond" aria-hidden="true">
+                <AsciiPondCanvas
+                  mode="koi"
+                  surface={theme === 'light' ? 'paper' : 'dark'}
+                  running={pondActive}
+                  transparent
+                  pointerTarget={chatPondTarget}
+                />
+              </div>
               <div
                 ref={scrollContainerRef}
                 onScroll={handleStreamScroll}
-                className="h-full overflow-y-auto"
+                className="relay-chat-scroll relative h-full overflow-y-auto"
               >
                 <MessageStream
+                  onDownloadAttachment={user ? async (attachment) => {
+                    try {
+                      const response = await fetch(attachment.downloadPath, {
+                        headers: { 'x-firebase-id-token': await user.getIdToken() },
+                      });
+                      if (!response.ok) throw new Error('Download failed.');
+                      const url = URL.createObjectURL(await response.blob());
+                      const link = document.createElement('a');
+                      link.href = url;
+                      link.download = attachment.name;
+                      link.click();
+                      setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    } catch {
+                      showToast('Could not download this attachment.', 'error');
+                    }
+                  } : undefined}
                   messages={roomMessages}
                   participants={effectiveParticipants}
                   tasks={tasks}
@@ -1524,10 +1762,10 @@ export function RelayWorkspace({
                     activeRoom.kind === 'channel' ? `#${activeRoom.name}` : activeRoom.name
                   }
                   isDirectMessage={activeRoom.kind === 'dm'}
-                  listenMode={activeRoom.listenMode ?? 'smart'}
                   threadStyle={threadStyle}
                   loading={false}
                   searchQuery={searchQuery}
+                  onOpenGuide={() => setGuideOpen(true)}
                   reactionsByMessage={reactionsByMessage}
                   replyQuotesByMessage={replyQuotesByMessage}
                   highlightedMessageId={highlightedMessageId}
@@ -1577,11 +1815,14 @@ export function RelayWorkspace({
               onCancelReply={() => setReplyTarget(null)}
               isAgentActive={isRoomLiveActive}
               activeStatusText={composerActiveStatusText}
+              canAttach={Boolean(user && activeRoom.kind === 'dm' &&
+                agents.some((agent) => agent.executionMode === 'external' &&
+                  activeRoom.participantIds.includes(agent.id)))}
               onSendMessage={handleSendMessage}
               onCreateTask={handleCreateTask}
               onRunOrchestrator={handleRunOrchestrator}
               onStartMeeting={handleStartMeeting}
-              onOpenCreateBot={() => setInviteModalOpen(true)}
+              onOpenCreateBot={handleOpenInvite}
               onNavigateView={(view) => setActiveView(view)}
             />
           </>
@@ -1595,7 +1836,7 @@ export function RelayWorkspace({
                 onInspectAgent={handleInspectAgent}
                 onDelegateToAgent={handleDelegateToAgent}
                 onRunOrchestratorFor={handleRunOrchestratorFor}
-                onOpenCreateBot={() => setInviteModalOpen(true)}
+                onOpenCreateBot={handleOpenInvite}
               />
             )}
 
@@ -1638,7 +1879,7 @@ export function RelayWorkspace({
                   if (chosen) showToast(`Default Orchestrator: ${chosen.name}`);
                 }}
                 onInspectAgent={handleInspectAgent}
-                onOpenCreateBot={() => setInviteModalOpen(true)}
+                onOpenCreateBot={handleOpenInvite}
                 onCopyInvite={handleCopyInviteLink}
                 onNotify={showToast}
               />
@@ -1653,6 +1894,17 @@ export function RelayWorkspace({
           onSelectTab={handleMobileTabSelect}
         />
       </main>
+
+      {activeView === 'chat' && !inspectorOpen && (
+        <WorkspaceOverview
+          room={activeRoom}
+          participants={effectiveParticipants}
+          connectionState={connectionState}
+          onInspectAgent={handleInspectAgent}
+          onOpenGuide={() => setGuideOpen(true)}
+          onOpenInvite={handleOpenInvite}
+        />
+      )}
 
       {/* Tier 3: Docked Right Members & Layered Agent Inspector */}
       <InspectorPanel
@@ -1674,7 +1926,7 @@ export function RelayWorkspace({
         onDelegateToAgent={handleDelegateToAgent}
         onRunOrchestratorFor={handleRunOrchestratorFor}
         onJumpToRoom={handleSelectRoom}
-        onOpenCreateBot={() => setInviteModalOpen(true)}
+        onOpenCreateBot={handleOpenInvite}
         onUpdateAgent={handleUpdateAgent}
       />
 
@@ -1689,7 +1941,7 @@ export function RelayWorkspace({
         onSelectRoom={handleSelectRoom}
         onSelectView={setActiveView}
         onInspectAgent={handleInspectAgent}
-        onOpenInvite={() => setInviteModalOpen(true)}
+        onOpenInvite={handleOpenInvite}
         onStartHandoff={() => {
           setActiveView('chat');
           setComposerMode('handoff');
@@ -1718,12 +1970,22 @@ export function RelayWorkspace({
         }}
       />
 
-      {/* Native <dialog> Create Bot & Invite Modal */}
+      {guideOpen && (
+        <WorkspaceGuide
+          inviteCode={inviteCode}
+          connectedAgent={connectedAgent}
+          onClose={closeGuide}
+          onFinish={() => {
+            closeGuide();
+            if (connectedAgent) handleMessageAgent(connectedAgent.id);
+          }}
+        />
+      )}
+
       <InviteModal
         open={inviteModalOpen}
         inviteCode={inviteCode}
         existingHandles={participants.map((p) => p.handle)}
-        existingAgents={agents}
         onClose={() => setInviteModalOpen(false)}
         onJoined={(agent) => {
           setParticipants((prev) =>

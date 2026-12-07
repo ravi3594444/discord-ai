@@ -138,7 +138,7 @@ export default function LoginPage() {
                   Sign in to Relay
                 </h1>
                 <p className="text-[13.5px] leading-relaxed text-[var(--ax-text-secondary)]">
-                  Use your Google account to save your profile, presence, and workspace preferences.
+                  Sign in with Google to create or open your private workspace.
                 </p>
               </div>
 

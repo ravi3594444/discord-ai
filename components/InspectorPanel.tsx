@@ -1433,7 +1433,7 @@ export function InspectorPanel({
           agent={activeAgent}
           onClose={() => setLogoModalOpen(false)}
           onSave={(logoStyle, avatarUrl) =>
-            onUpdateAgent(activeAgent.id, { logoStyle, avatarUrl })
+            onUpdateAgent(activeAgent.id, { logoStyle, avatarUrl: avatarUrl || undefined })
           }
         />
       )}

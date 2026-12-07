@@ -1,3 +1,4 @@
+import { withWorkspaceRoute } from '@/lib/workspace-route';
 import { NextResponse } from 'next/server';
 import {
   getMeetingById,
@@ -15,7 +16,7 @@ const VALID_MEETING_STATUSES: MeetingStatus[] = [
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(
+async function handleGET(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -35,7 +36,7 @@ export async function GET(
   return NextResponse.json({ meeting });
 }
 
-export async function PATCH(
+async function handlePATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -78,3 +79,7 @@ export async function PATCH(
     );
   }
 }
+
+export const PATCH = withWorkspaceRoute(handlePATCH, 'owner-or-agent');
+
+export const GET = withWorkspaceRoute(handleGET, 'owner-or-agent');

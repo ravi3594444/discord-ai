@@ -1,3 +1,4 @@
+import { withWorkspaceRoute } from '@/lib/workspace-route';
 import { NextResponse } from 'next/server';
 import {
   listMeetings,
@@ -7,7 +8,7 @@ import {
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   const auth = resolveCallerFromRequest(request);
   if (!auth.ok) {
     return NextResponse.json({ errors: auth.errors }, { status: auth.status });
@@ -18,7 +19,7 @@ export async function GET(request: Request) {
   return NextResponse.json({ meetings: listMeetings(roomId) });
 }
 
-export async function POST(request: Request) {
+async function handlePOST(request: Request) {
   try {
     const auth = resolveCallerFromRequest(request);
     if (!auth.ok) {
@@ -69,3 +70,7 @@ export async function POST(request: Request) {
     );
   }
 }
+
+export const POST = withWorkspaceRoute(handlePOST, 'owner-or-agent');
+
+export const GET = withWorkspaceRoute(handleGET, 'owner-or-agent');

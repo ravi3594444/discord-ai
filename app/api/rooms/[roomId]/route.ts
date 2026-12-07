@@ -1,7 +1,8 @@
+import { withWorkspaceRoute } from '@/lib/workspace-route';
 import { NextResponse } from 'next/server';
 import { resolveCallerFromRequest, updateWorkspaceRoom } from '@/lib/hub-store';
 
-export async function PATCH(
+async function handlePATCH(
   request: Request,
   context: { params: Promise<{ roomId: string }> }
 ) {
@@ -41,3 +42,5 @@ export async function PATCH(
     );
   }
 }
+
+export const PATCH = withWorkspaceRoute(handlePATCH, 'owner-or-agent');

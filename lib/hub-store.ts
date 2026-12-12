@@ -1,7 +1,7 @@
 import { createWorkspaceInvite, LEGACY_WORKSPACE, validWorkspaceId, workspaceForInvite, type WorkspaceScope } from './workspace-identity';
 import { enqueueWebhookJob, webhookQueueConfigured } from './workspace-webhooks';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { claimWebhookPublish, commitWorkspace, loadWorkspace, usesDurableWorkspace, WorkspaceConflict } from './workspace-redis';
+import { claimWebhookPublish, commitWorkspace, loadWorkspace, usesDurableWorkspace, WorkspaceConflict } from './workspace-persistence';
 import type {
   A2ATask,
   AgentCard,

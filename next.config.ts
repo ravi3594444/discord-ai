@@ -2,6 +2,7 @@ import type {NextConfig} from 'next';
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  deploymentId: process.env.RELAY_RELEASE_ID,
   eslint: {
     ignoreDuringBuilds: true,
   },

@@ -1,6 +1,6 @@
 import { LEGACY_WORKSPACE, validWorkspaceId } from '@/lib/workspace-identity';
 import { deliverQueuedWebhook, runInWorkspace } from '@/lib/hub-store';
-import { usesDurableWorkspace } from '@/lib/workspace-redis';
+import { usesDurableWorkspace } from '@/lib/workspace-persistence';
 import { verifyWebhookJob } from '@/lib/workspace-webhooks';
 
 export async function POST(request: Request) {

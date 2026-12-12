@@ -1,7 +1,8 @@
 import { LEGACY_WORKSPACE } from './workspace-identity';
+import { cloudflareWorkspaceRequest, usesCloudflareWorkspace } from './workspace-cloudflare';
 
 export function usesDurableWorkspace(): boolean {
-  return process.env.VERCEL === '1' || Boolean(
+  return usesCloudflareWorkspace() || process.env.VERCEL === '1' || Boolean(
     process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_REDIS_REST_TOKEN ||
     process.env.KV_REST_API_URL || process.env.KV_REST_API_TOKEN
   );
@@ -46,6 +47,11 @@ function workspaceKey(workspaceId: string): string {
 }
 
 export async function loadWorkspace(workspaceId: string): Promise<Record<string, string>> {
+  if (usesCloudflareWorkspace()) {
+    const response = await cloudflareWorkspaceRequest(workspaceId, 'state');
+    if (!response.ok) throw new Error('Cloudflare workspace read failed.');
+    return response.json();
+  }
   const fields = await command<string[]>(['HGETALL', workspaceKey(workspaceId)]);
   const state: Record<string, string> = Object.create(null);
   for (let i = 0; i < fields.length; i += 2) state[fields[i]] = fields[i + 1];
@@ -57,6 +63,12 @@ export async function commitWorkspace(
   version: string,
   changes: Array<[string, string]>
 ): Promise<void> {
+  if (usesCloudflareWorkspace()) {
+    const response = await cloudflareWorkspaceRequest(workspaceId, 'state', { version, changes });
+    if (response.status === 409) throw new WorkspaceConflict('Workspace changed during this request.');
+    if (!response.ok) throw new Error('Cloudflare workspace write failed.');
+    return;
+  }
   const committed = await command<number>([
     'EVAL', commitScript, '1', workspaceKey(workspaceId), version, ...changes.flat(),
   ]);
@@ -64,6 +76,11 @@ export async function commitWorkspace(
 }
 
 export async function claimWebhookPublish(workspaceId: string, deliveryId: string): Promise<boolean> {
+  if (usesCloudflareWorkspace()) {
+    const response = await cloudflareWorkspaceRequest(workspaceId, 'webhook-claim', { deliveryId });
+    if (!response.ok) throw new Error('Cloudflare webhook claim failed.');
+    return (await response.json() as { claimed: boolean }).claimed;
+  }
   return await command<'OK' | null>([
     'SET', workspaceKey(workspaceId) + ':webhook:' + deliveryId, '1', 'NX', 'EX', '60',
   ]) === 'OK';

@@ -2,7 +2,8 @@ import './workspace.css';
 import { DEFAULT_GUARDRAILS } from '@/lib/a2a-engine';
 import React from 'react';
 import { getWorkspaceSnapshot } from '@/lib/hub-store';
-import { usesDurableWorkspace } from '@/lib/workspace-redis';
+import { usesDurableWorkspace } from '@/lib/workspace-persistence';
+import { usesCloudflareWorkspace } from '@/lib/workspace-cloudflare';
 import { RelayWorkspace } from '@/components/RelayWorkspace';
 
 export const dynamic = 'force-dynamic';
@@ -26,6 +27,7 @@ export default async function WorkspacePage({
     <RelayWorkspace
       initialSnapshot={snapshot}
       durable={durable}
+      live={usesCloudflareWorkspace()}
       initialAgentJoined={params.joined}
     />
   );

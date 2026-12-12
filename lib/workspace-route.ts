@@ -3,7 +3,7 @@ import { extractBearerToken } from './a2a-security';
 import { verifyFirebaseUser } from './firebase-server-auth';
 import { authenticateAgentToken, runInWorkspace, WorkspaceUnavailable } from './hub-store';
 import { workspaceForAgentToken, workspaceForInvite, workspaceForUser } from './workspace-identity';
-import { usesDurableWorkspace, WorkspaceConflict } from './workspace-redis';
+import { usesDurableWorkspace, WorkspaceConflict } from './workspace-persistence';
 
 type Access = 'owner' | 'owner-or-agent' | 'invite';
 

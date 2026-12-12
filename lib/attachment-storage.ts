@@ -2,7 +2,7 @@ import { GoogleAuth } from 'google-auth-library';
 import { verifyFirebaseUser } from './firebase-server-auth';
 import { activeWorkspaceId, isVerifiedWorkspaceOwner } from './hub-store';
 import { LEGACY_WORKSPACE } from './workspace-identity';
-import { usesDurableWorkspace } from './workspace-redis';
+import { usesDurableWorkspace } from './workspace-persistence';
 
 let storageAuth: GoogleAuth | undefined;
 

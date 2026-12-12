@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { getWorkspaceSnapshot } from '@/lib/hub-store';
 import { withWorkspaceRoute } from '@/lib/workspace-route';
-import { usesDurableWorkspace } from '@/lib/workspace-redis';
+import { usesDurableWorkspace } from '@/lib/workspace-persistence';
 
 export const dynamic = 'force-dynamic';
 

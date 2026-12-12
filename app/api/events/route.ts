@@ -1,4 +1,4 @@
-import { usesDurableWorkspace } from '@/lib/workspace-redis';
+import { usesDurableWorkspace } from '@/lib/workspace-persistence';
 import { NextResponse } from 'next/server';
 import { isAttachmentEvent, resolveCallerFromRequest, subscribeToTriggers } from '@/lib/hub-store';
 

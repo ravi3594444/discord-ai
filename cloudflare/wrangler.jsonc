@@ -1,0 +1,10 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "relay-workspaces",
+  "main": "workspace.ts",
+  "compatibility_date": "2026-12-07",
+  "durable_objects": {
+    "bindings": [{ "name": "RELAY_WORKSPACES", "class_name": "RelayWorkspace" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RelayWorkspace"] }]
+}

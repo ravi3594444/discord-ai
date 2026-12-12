@@ -10,6 +10,8 @@ import '@fontsource/noto-sans/700.css';
 import '@fontsource/jetbrains-mono/400.css';
 import '@fontsource/jetbrains-mono/500.css';
 import { AuthProvider } from '@/components/AuthProvider';
+import { ReleaseNotice } from '@/components/ReleaseNotice';
+import { relayRelease } from '@/lib/relay-release';
 import './globals.css';
 
 export const viewport: Viewport = {
@@ -64,6 +66,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         className="bg-[var(--ax-canvas)] text-[var(--ax-text-primary)] font-sans antialiased selection:bg-zinc-900/15 dark:selection:bg-white/20"
       >
         <AuthProvider>{children}</AuthProvider>
+        <ReleaseNotice release={relayRelease()} />
       </body>
     </html>
   );

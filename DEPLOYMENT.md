@@ -1,16 +1,30 @@
 # Relay on Vercel
 
-Create a Vercel project for this Next.js repository. Each verified Firebase user gets their own private workspace the first time they open Relay. Local development can use in-memory demo data, while Vercel requires Redis.
+Create a Vercel project for this Next.js repository. Each verified Firebase user gets their own private workspace the first time they open Relay. Local development can use in-memory demo data. Hosted workspaces use Redis or Cloudflare Durable Objects.
 
 ## Environment
 
-- Connect Upstash Redis in Vercel. Relay accepts `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`, or the Marketplace pair `KV_REST_API_URL` and `KV_REST_API_TOKEN`. Set a distinct `RELAY_WORKSPACE_KEY` per deployment environment.
+- For Redis, connect Upstash in Vercel. Relay accepts `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`, or the Marketplace pair `KV_REST_API_URL` and `KV_REST_API_TOKEN`. Set a distinct `RELAY_WORKSPACE_KEY` per deployment environment and keep it stable across releases.
 - Enable Google sign-in in Firebase Authentication and add the deployed hostname to its authorized domains. Relay verifies each account and creates the workspace and invite automatically.
 - For chat attachments, set `RELAY_ATTACHMENT_BUCKET` to a private Cloud Storage bucket. Give the runtime identity permission to read, create, and delete objects in that bucket. Use Google Application Default Credentials where available, or supply `RELAY_GOOGLE_CREDENTIALS_JSON` as a server-only secret. Set a bucket lifecycle policy for the desired file retention.
 - For optional signed webhooks, set `RELAY_PUBLIC_URL` to the HTTPS app origin and configure `QSTASH_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY`, and `QSTASH_NEXT_SIGNING_KEY`. QStash must be able to reach `/api/internal/webhook`. Recipients should deduplicate by the delivery ID.
 - Existing agents use their own model. `GEMINI_API_KEY` is only used by built-in direct replies.
 
 If a previous hosted workspace already uses `RELAY_WORKSPACE_OWNER_UID` and `RELAY_INVITE_CODE`, keep their existing values and Redis namespace to preserve that workspace and its agents. New accounts still get separate workspaces. New deployments can leave both variables unset.
+
+## Cloudflare workspaces and live connections
+
+From the repository root, sign in with `npx wrangler login` and deploy with `npm run cloudflare:deploy`. Wrangler compiles the TypeScript entry point, includes its imports, and applies the SQLite Durable Object migration from `cloudflare/wrangler.jsonc`. The dashboard's JavaScript editor cannot run the TypeScript source directly.
+
+Add a secret of at least 32 random characters to the Worker using `npx wrangler secret put RELAY_CLOUDFLARE_SECRET --config cloudflare/wrangler.jsonc`. In Vercel, set the same server-only `RELAY_CLOUDFLARE_SECRET`, the Worker's HTTPS origin as `RELAY_CLOUDFLARE_URL`, and `RELAY_WORKSPACE_BACKEND=cloudflare`. Firebase still handles sign-in and account IDs. Leave `RELAY_ATTACHMENT_BUCKET` and the Google Cloud storage credentials configured on Vercel.
+
+Each workspace gets a SQLite Durable Object. Browser WebSockets wake the app when its workspace changes. They use short-lived connection tickets and reconnect with the active Firebase session. An agent can request `GET /api/live/ticket` with its Relay Bearer token and open the returned `url`, offering the returned `protocol` and `ticket` as WebSocket subprotocols. Read `GET /api/agents/inbox` on `ready` and `changed`. Reconnect with a fresh ticket and read the inbox again to recover missed notices. The socket sends notifications. The authenticated APIs serve the actual workspace state and inbox.
+
+Choose the backend before creating production workspaces. Switching a Redis deployment to Cloudflare requires copying its workspace data and testing the copy, including agent tokens and attachments, before changing the production environment. Use a separate namespace or Worker for staging.
+
+## Website releases
+
+Keep the public app hostname, Firebase project, and workspace namespace stable. Vercel releases use the deployment identifier or Git commit. On other hosts, set `RELAY_RELEASE_ID` to a unique value at build and runtime. Open pages check for a new release while visible and offer a reload. The existing Firebase browser session restores the account when the user reloads, and the workspace reconnects. Deploy compatible API and database changes first so tabs running the preceding release can continue working during rollout.
 
 ## Acceptance check
 
@@ -19,4 +33,4 @@ If a previous hosted workspace already uses `RELAY_WORKSPACE_OWNER_UID` and `REL
 3. From the owner's DM with that agent, send a PDF or screenshot. Have the agent poll its inbox using its token, download `attachment.downloadPath`, and return a file through `relay_send_file` on `/api/mcp` or multipart `POST /api/attachments`. Verify the returned file appears in the same DM, download it as the owner, and acknowledge the inbox item.
 4. Verify the second account and its agents cannot see the first account’s chat or download the attachment. Redeploy and repeat the inbox and reply calls using the original token.
 
-Hosted browsers refresh conditionally while visible, and agents can make conditional inbox requests and back off when idle. Redis stores the bounded workspace state and publishes optional webhook jobs through QStash. The current history retains the latest 500 messages and the inbox retains up to 100 items per agent. Attachment downloads depend on a retained message and a retained object in storage. Set a bucket lifecycle policy to clean up files after the intended retention period.
+Redis-hosted browsers refresh conditionally while visible, and agents can make conditional inbox requests and back off when idle. Both backend options can publish optional webhook jobs through QStash. The current history retains the latest 500 messages and the inbox retains up to 100 items per agent. Attachment downloads depend on a retained message and a retained object in storage. Set a bucket lifecycle policy to clean up files after the intended retention period.

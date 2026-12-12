@@ -64,6 +64,7 @@ interface RelayWorkspaceProps {
   initialSnapshot: WorkspaceSnapshot;
   initialAgentJoined?: string;
   durable?: boolean;
+  live?: boolean;
 }
 
 export function RelayWorkspace(props: RelayWorkspaceProps) {
@@ -95,6 +96,7 @@ function RelayWorkspaceSession({
   initialSnapshot,
   initialAgentJoined,
   durable = false,
+  live = false,
 }: RelayWorkspaceProps) {
   const {
     user,
@@ -394,25 +396,40 @@ function RelayWorkspaceSession({
     };
   }, []);
 
-  // Serverless hosts use conditional refreshes. Local instances still use SSE.
+  // Cloudflare sends change notifications. Redis deployments use conditional refreshes.
   useEffect(() => {
     if (!durable || !user) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
+    let socket: WebSocket | null = null;
+    let connecting = false;
+    let socketReady = false;
+    let reconnectDelay = 1000;
     let revision: string | null = null;
     let delay = 2000;
+    let lastRefresh = 0;
     let running = false;
+    let pending = false;
 
     async function refresh() {
-      if (controller.signal.aborted || document.hidden || !navigator.onLine || running) return;
+      if (controller.signal.aborted || document.hidden || !navigator.onLine) return;
+      if (running) {
+        pending = true;
+        return;
+      }
+      clearTimeout(timer);
       running = true;
+      lastRefresh = Date.now();
+      let retry = false;
       try {
         const headers = new Headers({ 'x-firebase-id-token': await user!.getIdToken() });
         if (revision) headers.set('If-None-Match', revision);
         const response = await fetch('/api/state', { headers, signal: controller.signal });
         if (response.status === 304) {
-          delay = Math.min(delay * 2, 15000);
-          setConnectionState('connected');
+          delay = live ? 2000 : Math.min(delay * 2, 15000);
+          if (!live || socketReady) setConnectionState('connected');
           return;
         }
         if (!response.ok) throw new Error('Workspace refresh failed.');
@@ -427,33 +444,93 @@ function RelayWorkspaceSession({
         setMeetings(snapshot.meetings);
         setTriggers(snapshot.triggers);
         setInviteCode(snapshot.inviteCode);
-        setConnectionState('connected');
+        if (!live || socketReady) setConnectionState('connected');
         if (snapshot.messages.at(-1)?.authorId !== 'human-you') clearPendingState();
       } catch {
         if (!controller.signal.aborted) setConnectionState('reconnecting');
         delay = Math.min(delay * 2, 15000);
+        retry = true;
       } finally {
         running = false;
+        const refreshAgain = pending && !retry;
+        pending = false;
         if (!controller.signal.aborted && !document.hidden && navigator.onLine) {
-          timer = setTimeout(() => void refresh(), delay);
+          if (!live || retry || refreshAgain) {
+            timer = setTimeout(() => void refresh(), refreshAgain ? 0 : delay);
+          }
         }
+      }
+    }
+
+    function scheduleReconnect() {
+      if (controller.signal.aborted || document.hidden || !navigator.onLine) return;
+      setConnectionState('reconnecting');
+      if (Date.now() - lastRefresh >= 15000) void refresh();
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => void connect(), reconnectDelay + Math.random() * 250);
+      reconnectDelay = Math.min(reconnectDelay * 2, 15000);
+    }
+
+    async function connect() {
+      if (controller.signal.aborted || document.hidden || !navigator.onLine || connecting || socket) return;
+      connecting = true;
+      try {
+        const token = await user!.getIdToken();
+        const response = await fetch('/api/live/ticket', {
+          headers: { 'x-firebase-id-token': token }, signal: controller.signal, cache: 'no-store',
+        });
+        if (!response.ok) throw new Error('Workspace live connection unavailable.');
+        const { url, protocol, ticket } = await response.json();
+        if (controller.signal.aborted) return;
+        const connection = new WebSocket(url, [protocol, ticket]);
+        socket = connection;
+        handshakeTimer = setTimeout(() => connection.close(), 10000);
+        connection.onmessage = ({ data }) => {
+          if (controller.signal.aborted || socket !== connection) return;
+          if (data === 'ready') {
+            clearTimeout(handshakeTimer);
+            socketReady = true;
+            reconnectDelay = 1000;
+            void refresh();
+          } else if (data === 'changed') {
+            void refresh();
+          }
+        };
+        connection.onclose = () => {
+          if (socket !== connection) return;
+          clearTimeout(handshakeTimer);
+          socket = null;
+          socketReady = false;
+          scheduleReconnect();
+        };
+      } catch {
+        scheduleReconnect();
+      } finally {
+        connecting = false;
       }
     }
 
     const wake = () => {
       clearTimeout(timer);
-      void refresh();
+      clearTimeout(reconnectTimer);
+      if (!live || socketReady) void refresh();
+      else void connect();
     };
     document.addEventListener('visibilitychange', wake);
     window.addEventListener('online', wake);
-    void refresh();
+    wake();
     return () => {
       controller.abort();
       clearTimeout(timer);
+      clearTimeout(reconnectTimer);
+      clearTimeout(handshakeTimer);
+      const connection = socket;
+      socket = null;
+      connection?.close();
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('online', wake);
     };
-  }, [durable, user, clearPendingState, reconnectNonce]);
+  }, [durable, live, user, clearPendingState, reconnectNonce]);
 
   // Real Server-Sent Events connection — zero polling
   useEffect(() => {
@@ -964,21 +1041,25 @@ function RelayWorkspaceSession({
           body: form,
         });
       } else {
-        res = await workspaceFetch('/api/messages', {
+        const headers = new Headers({ 'Content-Type': 'application/json' });
+        if (durable) headers.set('Idempotency-Key', crypto.randomUUID());
+        const messageRequest = {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             roomId: activeRoom.id,
             authorId: input.authorId,
             body: input.body,
             replyToMessageId: input.replyTo?.messageId,
           }),
-        });
+        };
+        res = await workspaceFetch('/api/messages', messageRequest);
+        if (durable && res.status === 409) res = await workspaceFetch('/api/messages', messageRequest);
       }
       if (!res.ok) {
         clearPendingState();
         const errData = await res.json().catch(() => null);
-        showToast(errData?.errors?.body ?? errData?.error ?? 'Message failed to send — please try again.', 'error');
+        showToast(errData?.errors?.body ?? errData?.errors?.form ?? errData?.error ?? 'Message failed to send — please try again.', 'error');
         return false;
       }
       const data = await res.json();

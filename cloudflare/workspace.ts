@@ -1,3 +1,4 @@
+import { changeKey, CHANGE_WINDOW } from '../lib/workspace-sync';
 import { DurableObject } from 'cloudflare:workers';
 import { LIVE_PROTOCOL, validLiveWorkspace, verifyLiveTicket, type LivePrincipal } from '../lib/relay-live-protocol';
 
@@ -29,7 +30,7 @@ export default {
     }
     const [, route, workspace, resource, ...rest] = new URL(request.url).pathname.split('/');
     if (!validLiveWorkspace(workspace ?? '') || rest.length > 0) return new Response(null, { status: 404 });
-    if (route === 'internal' && (resource === 'state' || resource === 'webhook-claim')) {
+    if (route === 'internal' && ['state', 'webhook-claim', 'changes', 'replace', 'invite'].includes(resource)) {
       if (!await authorized(request, env.RELAY_CLOUDFLARE_SECRET)) return new Response(null, { status: 401 });
     } else if (route !== 'live' || resource !== undefined) {
       return new Response(null, { status: 404 });
@@ -52,6 +53,13 @@ export class RelayWorkspace extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const [, route, workspace, resource] = new URL(request.url).pathname.split('/');
     if (route === 'live') return this.openSocket(request, workspace);
+    if (resource === 'invite' && request.method === 'GET') {
+      return Response.json([this.readField('inviteCode'), this.readField('deleting')], {
+        headers: { 'Cache-Control': 'no-store' },
+      });
+    }
+    if (resource === 'changes' && request.method === 'POST') return this.changes(request);
+    if (resource === 'replace' && request.method === 'POST') return this.commit(request, true);
     if (resource === 'state' && request.method === 'GET') return this.readState();
     if (resource === 'state' && request.method === 'POST') return this.commit(request);
     if (resource === 'webhook-claim' && request.method === 'POST') return this.claimWebhook(request);
@@ -64,7 +72,7 @@ export class RelayWorkspace extends DurableObject<Env> {
 
   private readState(): Response {
     const sql = this.ctx.storage.sql;
-    const state = Object.fromEntries(sql.exec<Field>('SELECT key, value FROM fields').toArray().map(({ key, value }) => [key, value]));
+    const state = Object.fromEntries(sql.exec<Field>("SELECT key, value FROM fields WHERE key NOT GLOB 'delta[0-9]*'").toArray().map(({ key, value }) => [key, value]));
     if (state.version) {
       const messages = sql.exec<{ value: string }>('SELECT value FROM messages ORDER BY rowid').toArray();
       state.messages = '[' + messages.map(({ value }) => value).join(',') + ']';
@@ -72,7 +80,25 @@ export class RelayWorkspace extends DurableObject<Env> {
     return Response.json(state, { headers: { 'Cache-Control': 'no-store' } });
   }
 
-  private async commit(request: Request): Promise<Response> {
+  private async changes(request: Request): Promise<Response> {
+    const input = await request.json<{ since: number }>().catch(() => null);
+    if (!input || !Number.isSafeInteger(input.since) || input.since < 1) return new Response(null, { status: 400 });
+    const version = this.readField('version');
+    const deleting = this.readField('deleting');
+    const entries = [version, deleting];
+    const count = Number(version) - input.since;
+    if (!deleting && count > 0 && count <= CHANGE_WINDOW) {
+      const keys = Array.from({ length: count }, (_, i) => changeKey(input.since + i + 1));
+      const rows = this.ctx.storage.sql.exec<Field>(
+        'SELECT key, value FROM fields WHERE key IN (' + keys.map(() => '?').join(',') + ')', ...keys
+      ).toArray();
+      const values = new Map(rows.map(row => [row.key, row.value]));
+      entries.push(...keys.map(key => values.get(key)));
+    }
+    return Response.json(entries, { headers: { 'Cache-Control': 'no-store' } });
+  }
+
+  private async commit(request: Request, replace = false): Promise<Response> {
     const input = await request.json<{ version: string; changes: [string, string][] }>().catch(() => null);
     if (!input || typeof input.version !== 'string' || !Array.isArray(input.changes) || input.changes.length > 40 ||
       !input.changes.every((pair) => Array.isArray(pair) && pair.length === 2 &&
@@ -89,7 +115,13 @@ export class RelayWorkspace extends DurableObject<Env> {
     let previousInboxes: Map<string, InboxEntry[]> | undefined;
     const committed = this.ctx.storage.transactionSync(() => {
       const currentVersion = this.readField('version') ?? '0';
-      if (currentVersion !== input.version) return false;
+      if (currentVersion !== input.version || (!replace && this.readField('deleting'))) return false;
+      if (replace) {
+        sql.exec('DELETE FROM fields');
+        sql.exec('DELETE FROM messages');
+        sql.exec('DELETE FROM webhook_claims');
+        if (!changes.size) return true;
+      }
       if (newInboxes) previousInboxes = new Map(JSON.parse(this.readField('agentInboxes') ?? '[]'));
       for (const [key, value] of changes) {
         if (key === 'messages') {
@@ -111,7 +143,13 @@ export class RelayWorkspace extends DurableObject<Env> {
       const previousIds = new Set(previousInboxes?.get(agentId)?.map(({ id }) => id));
       if (entries.some((entry) => !entry.ackedAt && !previousIds.has(entry.id))) affectedAgents.add(agentId);
     }
-    this.notify(Array.from(changes.keys()).some((key) => visibleFields.has(key)), affectedAgents, newTokens);
+    if (replace) {
+      for (const socket of this.ctx.getWebSockets()) {
+        try { socket.close(1008, 'Workspace access ended.'); } catch { /* already closed */ }
+      }
+    } else {
+      this.notify(Array.from(changes.keys()).some((key) => visibleFields.has(key)), affectedAgents, newTokens);
+    }
     return new Response(null, { status: 204 });
   }
 
@@ -119,6 +157,7 @@ export class RelayWorkspace extends DurableObject<Env> {
     const data = await request.json<{ deliveryId: string }>().catch(() => null);
     if (!data || typeof data.deliveryId !== 'string' || data.deliveryId.length > 256) return new Response(null, { status: 400 });
     const sql = this.ctx.storage.sql;
+    if (!this.readField('version') || this.readField('deleting')) return Response.json({ claimed: false });
     const now = Date.now();
     const claimed = this.ctx.storage.transactionSync(() => {
       sql.exec('DELETE FROM webhook_claims WHERE expires_at <= ?', now);
@@ -135,7 +174,7 @@ export class RelayWorkspace extends DurableObject<Env> {
     const protocols = request.headers.get('Sec-WebSocket-Protocol')?.split(',').map((part) => part.trim());
     if (protocols?.length !== 2 || protocols[0] !== LIVE_PROTOCOL) return new Response(null, { status: 401 });
     const ticket = await verifyLiveTicket(protocols[1], workspace, this.env.RELAY_CLOUDFLARE_SECRET);
-    if (!ticket) return new Response(null, { status: 401 });
+    if (!ticket || !this.readField('version') || this.readField('deleting')) return new Response(null, { status: 401 });
     if ('origin' in ticket) {
       if (ticket.origin !== request.headers.get('Origin')) return new Response(null, { status: 403 });
     } else {

@@ -105,6 +105,7 @@ export interface Room {
   topic: string;
   participantIds: string[];
   listenMode?: RoomListenMode;
+  archivedAgentId?: string;
 }
 
 export interface McpInvocation {
@@ -219,6 +220,7 @@ export interface GuardrailPolicy {
 export type TriggerEventType =
   | 'agent:joined'
   | 'agent:updated'
+  | 'agent:disconnected'
   | 'room:created'
   | 'room:updated'
   | 'message:created'

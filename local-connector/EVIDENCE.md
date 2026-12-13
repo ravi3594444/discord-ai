@@ -24,9 +24,10 @@ The test suite has 20 provider protocol tests, five device proof tests, and seve
 - Cloudflare Worker TypeScript check passed.
 - Direct local Worker smoke test: authorized stream in **34.2 ms**; wrong sender and owner injection ignored; no snapshot write; last-seen survived a fresh owner socket.
 - Next.js production build passed.
-- Local headless Chromium: cached room reload **720 ms**, typing delivery **70 ms**, five warm reads and no Google lookups.
+- Full local Chromium / Next.js / Wrangler integration fixture passed (exit 0). Cached room reload **720 ms**, typing delivery **70 ms**, streamed preview visible in **391 ms**, five warm reads and no Google lookups.
 - Direct local Worker socket check: after **30,001.1 ms** offline, the single queued mention replayed in **35.5 ms**.
-- The local browser fixture uses synthetic Firebase and agent identities. No signed-in provider or production workspace was used.
+- Browser offline for **30,104 ms**: **3/3** messages replayed once, recovered in **691 ms**. Signed connector offline for **30,126 ms**: one queued mention replayed once in **54 ms**, retry deduplicated and acknowledgment verified.
+- Signed-device freshness, existing bearer link join, private inbox isolation, sender scoping, sign-out cache clearing, and token renewal passed. The local browser fixture uses synthetic Firebase and agent identities. No signed-in provider or production workspace was used.
 
 ## Remaining acceptance work
 

@@ -413,7 +413,7 @@ function RelayWorkspaceSession({
   const sendActivity = useCallback((event: Activity) => connection.current?.send(event), []);
   const latestVisible = activeView === 'chat' && !showJumpToBottom && !searchQuery && kindFilter === 'all'
     ? messages.findLast(message => message.roomId === activeRoomId)?.id : undefined;
-  const { receive, onTyping, peers, typist, reader } = useRoomActivity(sendActivity, activeRoomId, latestVisible);
+  const { receive, onTyping, peers, typist, reader, streams, lastSeen } = useRoomActivity(sendActivity, activeRoomId, latestVisible);
 
   useEffect(() => {
     if (!durable || !user || lockedDeletion) return;
@@ -795,6 +795,16 @@ function RelayWorkspaceSession({
       streamEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     }
   }, [roomMessages.length, activeRoom.id, activeView, isRoomLiveActive]);
+
+  const pendingPreviews = streams.filter(stream => !roomMessages.some(message =>
+    message.kind === 'chat' && message.authorId === stream.actorId &&
+    message.replyToMessageId === stream.replyToMessageId));
+  const previewSize = pendingPreviews.reduce((sum, stream) => sum + stream.text.length, 0);
+  useEffect(() => {
+    if (previewSize && activeView === 'chat' && isNearBottomRef.current) {
+      streamEndRef.current?.scrollIntoView({ behavior: 'instant', block: 'end' });
+    }
+  }, [previewSize, activeRoom.id, activeView]);
 
   const handleSelectRoom = useCallback(
     (roomId: string) => {
@@ -1833,6 +1843,21 @@ function RelayWorkspaceSession({
                     onQuickMention={handleQuickMention}
                     onDelegateToAgent={handleDelegateToAgent}
                   />
+                {!searchQuery && kindFilter === 'all' && pendingPreviews.length > 0 && (
+                  <section aria-label="Live agent replies" className="mx-auto max-w-[1040px] space-y-2 px-5 pb-3 sm:px-8">
+                    {pendingPreviews.map(stream => (
+                      <article key={stream.key} className="rounded-xl border border-[var(--ax-hairline)] bg-[var(--ax-surface-1)] px-3 py-2">
+                        <h3 className="mb-1 text-xs font-medium text-[var(--ax-text-secondary)]">
+                          <button type="button" onClick={() => handleJumpToMessage(stream.replyToMessageId)}
+                            className="text-left underline-offset-2 hover:underline">
+                            {actorName(stream.actorId)} · Live reply
+                          </button>
+                        </h3>
+                        <p className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm">{stream.text}</p>
+                      </article>
+                    ))}
+                  </section>
+                )}
                 <div ref={streamEndRef} />
               </div>
 
@@ -1969,6 +1994,7 @@ function RelayWorkspaceSession({
         selectedAgent={selectedAgent}
         participants={effectiveParticipants}
         activeRoom={activeView === 'chat' ? activeRoom : undefined}
+        lastSeen={live && connectionState === 'connected' ? lastSeen : undefined}
         rooms={rooms}
         tasks={tasks}
         triggers={triggers}

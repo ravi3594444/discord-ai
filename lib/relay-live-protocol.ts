@@ -48,12 +48,23 @@ export async function verifyLiveTicket(value: string, workspace: string, secret:
 
 // A connection ID identifies a single tab/device, independent of its actor.
 export type Peer = { id: string; actorId: string };
+export type AgentLastSeen = { actorId: string; seenAt: number };
+export type ConnectorStream = {
+  type: 'connector_stream';
+  roomId: string;
+  turnId: string;
+  replyToMessageId: string;
+  text: string;
+  phase: 'delta' | 'done' | 'error';
+};
+
 export type Activity =
+  | ConnectorStream
   | { type: 'typing'; roomId: string; state: 'composing' | 'paused' }
   | { type: 'read'; roomId: string; messageId: string };
 export type LiveEvent =
-  | { type: 'ready'; version: number; id: string; online: Peer[]; expiresAt: number; inviteCode?: string }
+  | { type: 'ready'; version: number; id: string; online: Peer[]; expiresAt: number; inviteCode?: string; lastSeen?: AgentLastSeen[] }
   | { type: 'delta'; delta: import('./workspace-sync').WorkspaceDelta }
   | { type: 'reset' }
-  | ({ type: 'presence'; online: boolean } & Peer)
+  | ({ type: 'presence'; online: boolean; seenAt?: number } & Peer)
   | (Activity & Peer);

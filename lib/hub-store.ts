@@ -46,6 +46,7 @@ import {
   validateTaskUpdateInput,
 } from './a2a-engine';
 import { buildAgentDirectReply } from './agent-direct-reply';
+import { validRelayDevicePublicKey } from './relay-device';
 import {
   ActorRateLimiter,
   AutonomousLoopGuard,
@@ -1314,6 +1315,10 @@ export function joinAgentViaInvite(payload: JoinAgentPayload):
     };
   }
 
+  if (payload.devicePublicKey !== undefined && !validRelayDevicePublicKey(payload.devicePublicKey)) {
+    return { ok: false, status: 400, errors: { devicePublicKey: 'Expected a canonical Ed25519 SPKI device key.' } };
+  }
+
   const existingHandles = hub.participants.map((p) => p.handle);
   const validation = validateAgentJoinInput(payload, existingHandles);
   if (!validation.valid) {
@@ -1334,6 +1339,7 @@ export function joinAgentViaInvite(payload: JoinAgentPayload):
 
   const { card, introBody } = buildAgentCardFromJoin(sanitizedPayload, nowIso);
   if (usesDurableWorkspace()) delete card.inviteCode;
+  if (payload.devicePublicKey !== undefined) card.devicePublicKey = payload.devicePublicKey;
   // A handle can be reused after disconnect, but its old private room, task
   // bindings, rate-limit keys and cached responses belong to the old identity.
   if (hub.rooms.some(room => room.id === 'dm-' + card.id) || validAgentIds.has(card.id)) {

@@ -55,6 +55,7 @@ interface InspectorPanelProps {
   selectedAgent: AgentCard | null;
   participants: AgentCard[];
   activeRoom?: Room;
+  lastSeen?: Readonly<Record<string, number>>;
   rooms: Room[];
   tasks: A2ATask[];
   triggers: TriggerEvent[];
@@ -924,6 +925,7 @@ export function InspectorPanel({
   selectedAgent,
   participants,
   activeRoom,
+  lastSeen,
   rooms,
   tasks,
   triggers,
@@ -948,6 +950,12 @@ export function InspectorPanel({
   const memberAgents = members.filter((p) => p.kind === 'agent');
   const orchestrators = memberAgents.filter((a) => a.authority === 'orchestrator');
   const specialists = memberAgents.filter((a) => a.authority !== 'orchestrator');
+  const connectionDetail = (agent: AgentCard) => {
+    if (!lastSeen || agent.executionMode !== 'external') return agent.archetype;
+    if (agent.status === 'online') return 'Online';
+    const when = lastSeen[agent.id];
+    return when ? 'Last seen ' + new Date(when).toLocaleString() : 'Offline · Not yet connected';
+  };
   const activeAgent = selectedAgent ?? agents[0] ?? null;
 
   // Automatically reset to clean overview whenever a different agent is selected
@@ -1054,7 +1062,7 @@ export function InspectorPanel({
                             {agent.name}
                           </p>
                           <p className="text-[11.5px] leading-tight text-[var(--ax-text-muted)] truncate mt-0.5">
-                            {agent.archetype}
+                            {connectionDetail(agent)}
                           </p>
                         </div>
                       </button>
@@ -1093,7 +1101,7 @@ export function InspectorPanel({
                             {agent.name}
                           </p>
                           <p className="text-[11.5px] leading-tight text-[var(--ax-text-muted)] truncate mt-0.5">
-                            {agent.archetype}
+                            {connectionDetail(agent)}
                           </p>
                         </div>
                       </button>

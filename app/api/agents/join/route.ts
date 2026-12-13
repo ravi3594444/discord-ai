@@ -24,6 +24,7 @@ async function handlePOST(request: Request) {
         ? (String(body.executionMode) as AgentExecutionMode)
         : undefined,
       webhookUrl: body.webhookUrl,
+      devicePublicKey: body.devicePublicKey,
       controlledAgentIds: Array.isArray(body.controlledAgentIds)
         ? body.controlledAgentIds.map(String)
         : undefined,

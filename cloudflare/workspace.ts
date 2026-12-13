@@ -10,7 +10,15 @@ interface Env {
 type Field = { key: string; value: string };
 type LiveSession = LivePrincipal & Peer & { expiresAt: number; v2: boolean };
 type LiveRoom = { id: string; participantIds: string[] };
-type InboxEntry = { id: string; agentId: string; ackedAt?: string };
+type InboxEntry = {
+  id: string;
+  agentId: string;
+  ackedAt?: string;
+  kind?: string;
+  fromId?: string;
+  roomId?: string;
+  payload?: { message?: { id?: string } };
+};
 
 const visibleFields = new Set(['inviteCode', 'participants', 'rooms', 'messages', 'tasks', 'meetings', 'triggers']);
 const socketLifetimeMs = 60 * 60_000;
@@ -46,6 +54,7 @@ export class RelayWorkspace extends DurableObject<Env> {
     this.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS fields (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS messages (id TEXT NOT NULL UNIQUE, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS agent_last_seen (actor_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS webhook_claims (id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
     `);
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
@@ -125,6 +134,7 @@ export class RelayWorkspace extends DurableObject<Env> {
         sql.exec('DELETE FROM fields');
         sql.exec('DELETE FROM messages');
         sql.exec('DELETE FROM webhook_claims');
+        sql.exec('DELETE FROM agent_last_seen');
         if (!changes.size) return true;
       }
       if (newInboxes) previousInboxes = new Map(JSON.parse(this.readField('agentInboxes') ?? '[]'));
@@ -137,6 +147,10 @@ export class RelayWorkspace extends DurableObject<Env> {
         } else {
           sql.exec('INSERT OR REPLACE INTO fields (key, value) VALUES (?, ?)', key, value);
         }
+      }
+      if (newTokens) {
+        sql.exec('DELETE FROM agent_last_seen WHERE actor_id NOT IN (SELECT value FROM json_each(?))',
+          JSON.stringify([...newTokens.keys()]));
       }
       sql.exec("INSERT OR REPLACE INTO fields (key, value) VALUES ('version', ?)", String(Number(currentVersion) + 1));
       return true;
@@ -219,8 +233,13 @@ export class RelayWorkspace extends DurableObject<Env> {
         if (this.shareRoom(session, peer)) online.push({ id: peer.id, actorId: peer.actorId });
       });
       const invite = 'origin' in ticket ? this.readField('inviteCode') : undefined;
+      const visibleActors = 'origin' in ticket ? new Set(this.rooms()
+        .filter(room => room.participantIds.includes(session.actorId)).flatMap(room => room.participantIds)) : null;
+      const lastSeen = visibleActors ? this.ctx.storage.sql
+        .exec<{ actorId: string; seenAt: number }>('SELECT actor_id AS actorId, seen_at AS seenAt FROM agent_last_seen')
+        .toArray().filter(row => visibleActors.has(row.actorId)) : undefined;
       server.send(JSON.stringify({ type: 'ready', id: session.id, online, expiresAt,
-        ...('origin' in ticket && { version, inviteCode: invite && JSON.parse(invite) }) }));
+        ...('origin' in ticket && { version, inviteCode: invite && JSON.parse(invite), lastSeen }) }));
       if ('agentId' in ticket) {
         const inboxes = new Map<string, InboxEntry[]>(JSON.parse(this.readField('agentInboxes') ?? '[]'));
         for (const item of (inboxes.get(ticket.agentId) ?? []).reverse()) {
@@ -282,7 +301,17 @@ export class RelayWorkspace extends DurableObject<Env> {
 
   private presence(socket: WebSocket, session: LiveSession, online: boolean) {
     if (!session?.id) return;
-    const frame = JSON.stringify({ type: 'presence', online, id: session.id, actorId: session.actorId });
+    const seenAt = 'agentId' in session ? Date.now() : undefined;
+    // Last seen is a server-observed socket connect/disconnect, not a heartbeat.
+    // Keep it out of the owner message/snapshot change log.
+    if ('agentId' in session && seenAt !== undefined && this.readField('version') && !this.readField('deleting')) {
+      const tokens = new Map<string, string>(JSON.parse(this.readField('agentTokenHashes') ?? '[]'));
+      if (tokens.get(session.agentId) === session.tokenHash) {
+        this.ctx.storage.sql.exec('INSERT OR REPLACE INTO agent_last_seen (actor_id, seen_at) VALUES (?, ?)',
+          session.actorId, seenAt);
+      }
+    }
+    const frame = JSON.stringify({ type: 'presence', online, id: session.id, actorId: session.actorId, seenAt });
     this.eachPeer(socket, (other, peer) => {
       if (peer.v2 && this.shareRoom(session, peer)) other.send(frame);
     });
@@ -324,9 +353,27 @@ export class RelayWorkspace extends DurableObject<Env> {
       ).toArray();
       if (!found.length) return;
       frame = JSON.stringify({ ...base, type: 'read', messageId: event.messageId });
+    } else if (event.type === 'connector_stream') {
+      if (!('agentId' in session) || room.participantIds.length < 2 ||
+          typeof event.turnId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(event.turnId) ||
+          typeof event.replyToMessageId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(event.replyToMessageId) ||
+          !['delta', 'done', 'error'].includes(event.phase) ||
+          typeof event.text !== 'string' || event.text.length > 640 ||
+          (event.phase === 'delta' ? event.text.length === 0 : event.text.length !== 0)) return;
+      // Permit previews only for owner messages routed to this exact agent and
+      // room. The incoming frame never controls a sender ID.
+      const inboxes = new Map<string, InboxEntry[]>(JSON.parse(this.readField('agentInboxes') ?? '[]'));
+      const routed = inboxes.get(session.agentId)?.some(item => !item.ackedAt &&
+        item.agentId === session.agentId && item.roomId === room.id && item.fromId === 'human-you' &&
+        (item.kind === 'mention' || item.kind === 'direct_message') &&
+        item.payload?.message?.id === event.replyToMessageId);
+      if (!routed) return;
+      frame = JSON.stringify({ ...base, type: 'connector_stream', turnId: event.turnId,
+        replyToMessageId: event.replyToMessageId, text: event.text, phase: event.phase });
     } else return;
     this.eachPeer(socket, (other, peer) => {
-      if (peer.v2 && room.participantIds.includes(peer.actorId)) other.send(frame);
+      if (peer.v2 && room.participantIds.includes(peer.actorId) &&
+          (event.type !== 'connector_stream' || 'origin' in peer)) other.send(frame);
     });
   }
 

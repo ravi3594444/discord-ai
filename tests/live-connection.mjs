@@ -1,12 +1,14 @@
 // Run after npm run build using Node 24 and CHROMIUM_PATH if needed.
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
+import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { once } from 'node:events';
 import { setTimeout as wait } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 import { unstable_dev } from 'wrangler';
 import firebase from '../firebase-applet-config.json' with { type: 'json' };
 import { keyResponse, testToken } from './firebase-fixture.ts';
+import { relayDeviceTicketMessage } from '../lib/relay-device.ts';
 
 const uid = 'fixture-' + crypto.randomUUID();
 const token = testToken(uid);
@@ -242,12 +244,29 @@ try {
   assert.equal(await a.getByText(/^Gap message [0-9]+$/).count(), 33);
   assert.equal(requests.filter(path => path.startsWith('/api/state')).length, 3);
   console.log('PASS lost response deduplicated, 33-message gap recovered in one snapshot');
-  const register = handle => post('/api/agents/join', {
-    inviteCode: prior.data.inviteCode, name: handle, handle, executionMode: 'external',
+  const register = (handle, devicePublicKey) => post('/api/agents/join', {
+    inviteCode: prior.data.inviteCode, name: handle, handle, executionMode: 'external', devicePublicKey,
   }, {});
-  const agent = await register('helper');
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const agent = await register('helper', publicKey.export({ type: 'spki', format: 'der' }).toString('base64url'));
   const other = await register('second');
-  const ticket = await fetch(base + '/api/live/ticket', { headers: { authorization: 'Bearer ' + agent.agentToken } });
+  const authorization = 'Bearer ' + agent.agentToken;
+  const liveTicket = extra => fetch(base + '/api/live/ticket', { headers: { authorization, ...extra } });
+  assert.equal((await liveTicket()).status, 401);
+  const deviceProof = age => {
+    const time = String(Math.floor(Date.now() / 1000) - age);
+    const nonce = randomBytes(16).toString('base64url');
+    return {
+      'x-relay-device-time': time,
+      'x-relay-device-nonce': nonce,
+      'x-relay-device-signature': sign(null, Buffer.from(relayDeviceTicketMessage(agent.agent.id, time, nonce)), privateKey).toString('base64url'),
+    };
+  };
+  assert.equal((await liveTicket(deviceProof(90))).status, 401);
+  assert.equal((await liveTicket({ ...deviceProof(0), authorization: 'Bearer ' + other.agentToken })).status, 200);
+  const ticket = await liveTicket(deviceProof(0));
+  assert.equal(ticket.status, 200);
+  console.log('PASS signed device requires a fresh proof; original link-join bearer flow still works');
   const { url, protocol, ticket: signed } = await ticket.json();
   const socket = new WebSocket(localWorker.replace('http:', 'ws:') + new URL(url).pathname + '?v=2', [protocol, signed]);
   const frames = [];
@@ -266,6 +285,89 @@ try {
     assert.equal(JSON.stringify(frames).includes('Private for second'), false);
     assert.equal(frames.filter(frame => frame.type === 'inbox' && frame.item.agentId !== agent.agent.id).length, 0);
     console.log('PASS scoped push to one agent, no other DM or owner frames');
+    const prompt = await post('/api/messages', { roomId: 'room-general', body: '@helper Show a streamed reply' });
+    const parentId = prompt.message.id;
+    for (let i = 0; i < 100 && !frames.some(frame => frame.item?.payload.message?.id === parentId); i++) await wait(20);
+    assert.ok(frames.some(frame => frame.item?.payload.message?.id === parentId));
+    const baseline = await snapshot();
+    const stream = { type: 'connector_stream', roomId: 'room-general', turnId: 'fixture-turn',
+      replyToMessageId: parentId, text: '', phase: 'delta' };
+    socket.send(JSON.stringify({ ...stream, replyToMessageId: 'not-routed', text: 'Unrouted preview' }));
+    socket.send(JSON.stringify({ ...stream, roomId: other.dmRoom.id, text: 'Wrong-room preview' }));
+    const first = performance.now();
+    socket.send(JSON.stringify({ ...stream, actorId: other.agent.id, text: 'Live connector ' }));
+    socket.send(JSON.stringify({ ...stream, text: 'preview' }));
+    const previews = a.getByRole('region', { name: 'Live agent replies' });
+    await previews.getByText('Live connector preview', { exact: true }).waitFor();
+    const firstMs = performance.now() - first;
+    assert.ok(firstMs < 1000, 'Preview took ' + firstMs.toFixed(0) + 'ms');
+    assert.equal(await previews.getByRole('button', { name: 'helper · Live reply' }).count(), 1);
+    assert.equal(await a.getByText('Unrouted preview', { exact: true }).count(), 0);
+    assert.equal(await a.getByText('Wrong-room preview', { exact: true }).count(), 0);
+    assert.deepEqual(await snapshot(), baseline);
+    const finalized = await post('/api/messages', {
+      roomId: 'room-general', body: 'Live connector final reply', replyToMessageId: parentId,
+    }, { authorization: 'Bearer ' + agent.agentToken });
+    assert.equal(finalized.message.replyToMessageId, parentId);
+    socket.send(JSON.stringify({ ...stream, phase: 'done' }));
+    await previews.waitFor({ state: 'hidden' });
+    await message(a, 'Live connector final reply').waitFor();
+    assert.equal(await message(a, 'Live connector final reply').count(), 1);
+    console.log('PASS connector preview, signed actor binding, scoped turn and room, no durable delta writes in',
+      firstMs.toFixed(0), 'ms');
+    const close = once(socket, 'close', { signal: AbortSignal.timeout(4000) });
+    socket.close(4000, 'Fixture disconnect');
+    await close;
+    const cut = performance.now();
+    const queued = await post('/api/messages', { roomId: 'room-general', body: '@helper Reconnect this turn' });
+    const queuedId = queued.message.id;
+    await wait(Math.max(0, 30000 - (performance.now() - cut)));
+    const resumedTicket = await liveTicket(deviceProof(0));
+    assert.equal(resumedTicket.status, 200);
+    const resume = await resumedTicket.json();
+    const resumed = new WebSocket(localWorker.replace('http:', 'ws:') + new URL(resume.url).pathname + '?v=2',
+      [resume.protocol, resume.ticket]);
+    const replayed = [];
+    const pending = Promise.withResolvers();
+    const resumedAt = performance.now();
+    resumed.onmessage = ({ data }) => {
+      const event = JSON.parse(data);
+      if (event.type === 'inbox' && event.item?.payload.message?.id === queuedId) {
+        replayed.push(event.item);
+        pending.resolve();
+      }
+    };
+    try {
+      await Promise.race([pending.promise, wait(4000, undefined, { ref: false }).then(() => assert.fail('Missing replay'))]);
+      const resumedMs = performance.now() - resumedAt;
+      await wait(200);
+      assert.equal(replayed.length, 1);
+      const response = { roomId: 'room-general', body: 'Connector replay posted once', replyToMessageId: queuedId };
+      const sends = [];
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const sent = await fetch(base + '/api/messages', {
+          method: 'POST',
+          headers: { authorization, 'content-type': 'application/json', 'idempotency-key': 'relay-reconnect-fixture-' + queuedId },
+          body: JSON.stringify(response),
+        });
+        assert.equal(sent.status, attempt === 0 ? 201 : 200);
+        sends.push((await sent.json()).message.id);
+      }
+      assert.equal(sends[0], sends[1]);
+      await message(a, response.body).waitFor();
+      assert.equal(await message(a, response.body).count(), 1);
+      const ack = await fetch(base + '/api/agents/inbox', {
+        method: 'POST', headers: { authorization, 'content-type': 'application/json' },
+        body: JSON.stringify({ itemIds: [replayed[0].id] }),
+      });
+      assert.equal(ack.status, 200);
+      const ownInbox = await fetch(base + '/api/agents/inbox', { headers: { authorization } });
+      assert.equal(ownInbox.status, 200);
+      assert.equal((await ownInbox.json()).items.filter(item => item.id === replayed[0].id).length, 0);
+      console.log('PASS connector offline',
+        (resumedAt - cut).toFixed(0), 'ms. Queued mention replayed once in', resumedMs.toFixed(0),
+        'ms after reconnect, retry deduplicated, ACK verified');
+    } finally { resumed.close(); }
   } finally { socket.close(); }
   assert.deepEqual(serverCalls, ['jwks']);
   assert.deepEqual(errors, []);

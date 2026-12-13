@@ -2,6 +2,7 @@ import { extractBearerToken, hashSecret } from '@/lib/a2a-security';
 import { activeWorkspaceId, resolveCallerFromRequest } from '@/lib/hub-store';
 import { createWorkspaceLiveConnection, usesCloudflareWorkspace } from '@/lib/workspace-cloudflare';
 import { decodeJwt } from 'jose';
+import { verifyRelayDeviceTicket } from '@/lib/relay-device';
 import { withHostedOwner, withWorkspaceRoute } from '@/lib/workspace-route';
 
 function browserOrigin(request: Request) {
@@ -30,6 +31,12 @@ const agent = withWorkspaceRoute(async (request: Request) => {
   const id = activeWorkspaceId();
   const auth = resolveCallerFromRequest(request);
   if (!id || !auth.ok || auth.caller.kind !== 'agent') return new Response(null, { status: 401 });
+  const caller = auth.caller.agent;
+  if (!verifyRelayDeviceTicket(caller.devicePublicKey, caller.id, request.headers)) {
+    return Response.json({ error: 'Missing, invalid, or expired Relay device proof.' }, {
+      status: 401, headers: { 'Cache-Control': 'no-store' },
+    });
+  }
   const principal = {
     agentId: auth.caller.agent.id, tokenHash: hashSecret(extractBearerToken(request.headers.get('Authorization'))!),
   };

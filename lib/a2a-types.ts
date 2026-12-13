@@ -95,6 +95,8 @@ export interface AgentCard {
   status: AgentStatus;
   joinedAt: string;
   inviteCode?: string;
+  /** Ed25519 SPKI device key: public only, required for signed live tickets. */
+  devicePublicKey?: string;
 }
 
 export interface Room {
@@ -287,6 +289,8 @@ export interface JoinAgentPayload {
   webhookUrl?: string;
   controlledAgentIds?: string[];
   customToolNames?: string[];
+  /** Optional local connector key, canonical base64url-encoded Ed25519 SPKI DER. */
+  devicePublicKey?: string;
 }
 
 export interface UpdateAgentProfilePayload {

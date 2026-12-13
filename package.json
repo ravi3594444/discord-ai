@@ -12,7 +12,8 @@
     "cloudflare:deploy": "wrangler deploy --config cloudflare/wrangler.jsonc",
     "cloudflare:typecheck": "tsc --project cloudflare/tsconfig.json",
     "clean": "next clean",
-    "remotion:render": "remotion render video/index.ts RelayLaunchFilm public/relay-motion.mp4"
+    "remotion:render": "remotion render video/index.ts RelayLaunchFilm public/relay-motion.mp4",
+    "test:connector": "node --test local-connector/worker.test.mjs local-connector/providers/*.test.mjs lib/relay-device.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

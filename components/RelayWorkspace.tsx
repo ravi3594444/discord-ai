@@ -40,7 +40,8 @@ import type {
   UpdateAgentProfilePayload,
   WorkspaceSnapshot,
 } from '@/lib/a2a-types';
-import { readWorkspace, type WorkspaceRead } from '@/lib/workspace-client';
+import { readWorkspace, workspaceRequestSignal, type WorkspaceRead } from '@/lib/workspace-client';
+import { workspaceErrorNotice } from '@/lib/workspace-errors';
 import { mergeMessages } from '@/lib/workspace-sync';
 import { WorkspaceManagementDialog, type ManagementAction } from './WorkspaceManagementDialog';
 import { filterMessages } from '@/lib/a2a-engine';
@@ -200,6 +201,7 @@ function RelayWorkspaceSession({
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
   const [workspaceReady, setWorkspaceReady] = useState(!durable);
+  const [workspaceIssue, setWorkspaceIssue] = useState<string | null>(null);
   const [connectionState, setConnectionState] = useState<'loading' | 'connected' | 'reconnecting' | 'offline' | 'unavailable' | 'sign-in-required'>(durable ? 'loading' : 'connected');
   const [reconnectNonce, setReconnectNonce] = useState(0);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
@@ -442,12 +444,10 @@ function RelayWorkspaceSession({
       running = true;
       let refreshed = false;
       let signInRequired = false;
+      let issue: string | null = null;
       try {
         const previous = lastRead.current;
-        const result = await readWorkspace(
-          previous, await signedInUser.getIdToken(),
-          AbortSignal.any([controller.signal, AbortSignal.timeout(10000)])
-        );
+        const result = await readWorkspace(previous, await signedInUser.getIdToken(), controller.signal);
         if (controller.signal.aborted) return;
         if (result instanceof Response) {
           if (result.status === 423) {
@@ -459,6 +459,7 @@ function RelayWorkspaceSession({
             return;
           }
           if (result.status !== 304 && result.status !== 204) {
+            if (result.status === 503) issue = workspaceErrorNotice(result.headers.get('X-Relay-Error'));
             signInRequired = result.status === 401;
             if (signInRequired) {
               lastRead.current = null;
@@ -507,10 +508,13 @@ function RelayWorkspaceSession({
         }
         if (controller.signal.aborted || !navigator.onLine) return;
         refreshed = true;
+        setWorkspaceIssue(null);
         setWorkspaceReady(true);
         setConnectionState('connected');
-      } catch {
+      } catch (error) {
         if (!controller.signal.aborted && navigator.onLine) {
+          const timedOut = error instanceof Error && error.name === 'TimeoutError';
+          setWorkspaceIssue(timedOut ? 'The workspace request timed out. Relay will retry automatically.' : issue);
           setConnectionState(signInRequired ? 'sign-in-required' : 'unavailable');
         }
         delay = Math.min(delay * 2, 15000);
@@ -545,7 +549,7 @@ function RelayWorkspaceSession({
         const token = await signedInUser.getIdToken();
         const response = await fetch('/api/live/ticket', {
           headers: { 'x-firebase-id-token': token },
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+          signal: workspaceRequestSignal(controller.signal),
           cache: 'no-store',
         });
         if (!response.ok) throw new Error('Workspace live connection unavailable.');
@@ -1451,7 +1455,7 @@ function RelayWorkspaceSession({
     connected: null,
     reconnecting: 'Reconnecting to Relay…',
     offline: 'You’re offline. Workspace updates resume when you reconnect.',
-    unavailable: workspaceReady ? 'Couldn’t refresh your workspace.' : 'Relay couldn’t load your workspace right now.',
+    unavailable: workspaceIssue ?? (workspaceReady ? 'Couldn’t refresh your workspace.' : 'Relay couldn’t load your workspace right now.'),
     'sign-in-required': 'Sign in again to open your workspace.',
   }[connectionState];
 

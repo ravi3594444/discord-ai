@@ -26,9 +26,10 @@ const connection = withWorkspaceRoute(async (request: Request) => {
     ? { agentId: auth.caller.agent.id, tokenHash: hashSecret(extractBearerToken(request.headers.get('Authorization'))!) }
     : { origin: browserOrigin(request) };
   return Response.json(await createWorkspaceLiveConnection(id, principal), { headers: { 'Cache-Control': 'no-store' } });
-});
+}, 'owner-or-agent', 'cached-read');
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 export const GET = (request: Request) => usesCloudflareWorkspace()
   ? connection(request)
   : new Response(null, { status: 404 });

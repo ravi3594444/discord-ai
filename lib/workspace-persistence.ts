@@ -1,6 +1,7 @@
 import { CHANGE_WINDOW, readDeltas } from './workspace-sync';
 import { LEGACY_WORKSPACE } from './workspace-identity';
 import { cloudflareWorkspaceRequest, usesCloudflareWorkspace } from './workspace-cloudflare';
+import { WorkspaceServiceError } from './workspace-errors';
 
 export function usesDurableWorkspace(): boolean {
   return usesCloudflareWorkspace() || process.env.VERCEL === '1' || Boolean(
@@ -64,7 +65,6 @@ export async function loadInvite(workspaceId: string): Promise<string | null> {
   let deleting: string | null;
   if (usesCloudflareWorkspace()) {
     const response = await cloudflareWorkspaceRequest(workspaceId, 'invite');
-    if (!response.ok) throw new Error('Could not check the invite.');
     [invite, deleting] = await response.json();
   } else {
     [invite, deleting] = await command<[string | null, string | null]>([
@@ -79,8 +79,15 @@ export async function loadInvite(workspaceId: string): Promise<string | null> {
 export async function loadWorkspace(workspaceId: string): Promise<Record<string, string>> {
   if (usesCloudflareWorkspace()) {
     const response = await cloudflareWorkspaceRequest(workspaceId, 'state');
-    if (!response.ok) throw new Error('Cloudflare workspace read failed.');
-    return response.json();
+    const state = await response.json().catch(() => null);
+    // Only an empty object represents an uninitialized Worker workspace. Do
+    // not try to create one on a login page or an unrelated JSON response.
+    if (!state || typeof state !== 'object' || Array.isArray(state) ||
+        (Object.keys(state).length && (!/^[1-9]\d*$/.test(state.version) ||
+          !Object.values(state).every(value => typeof value === 'string')))) {
+      throw new WorkspaceServiceError('WORKER_RESPONSE', response.status);
+    }
+    return state;
   }
   // Keep the rolling change log out of full reads and mutations.
   const fields = await command<(string | null)[]>(['HMGET', workspaceKey(workspaceId), ...workspaceFields]);
@@ -99,7 +106,6 @@ export async function commitWorkspace(
   if (usesCloudflareWorkspace()) {
     const response = await cloudflareWorkspaceRequest(workspaceId, 'state', { version, changes });
     if (response.status === 409) throw new WorkspaceConflict('Workspace changed during this request.');
-    if (!response.ok) throw new Error('Cloudflare workspace write failed.');
     return;
   }
   const committed = await command<number>([
@@ -111,7 +117,6 @@ export async function commitWorkspace(
 export async function claimWebhookPublish(workspaceId: string, deliveryId: string): Promise<boolean> {
   if (usesCloudflareWorkspace()) {
     const response = await cloudflareWorkspaceRequest(workspaceId, 'webhook-claim', { deliveryId });
-    if (!response.ok) throw new Error('Cloudflare webhook claim failed.');
     return (await response.json() as { claimed: boolean }).claimed;
   }
   return await command<'OK' | null>([
@@ -139,7 +144,6 @@ export async function loadWorkspaceChanges(workspaceId: string, since: number) {
   if (usesCloudflareWorkspace()) {
     const response = await cloudflareWorkspaceRequest(workspaceId, 'changes', { since });
     if (response.status === 404) return null; // Worker rollout in progress
-    if (!response.ok) throw new Error('Cloudflare workspace changes unavailable.');
     fields = await response.json();
   } else {
     fields = await command(['EVAL', changesScript, '1', workspaceKey(workspaceId), String(since), String(CHANGE_WINDOW)]);
@@ -166,7 +170,6 @@ export async function replaceWorkspace(id: string, version: string, fields: Reco
   if (usesCloudflareWorkspace()) {
     const response = await cloudflareWorkspaceRequest(id, 'replace', { version, changes });
     if (response.status === 409) throw new WorkspaceConflict();
-    if (!response.ok) throw new Error('Cloudflare workspace reset failed.');
     return;
   }
   const committed = await command<number>([

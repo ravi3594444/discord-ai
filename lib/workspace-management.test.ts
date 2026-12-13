@@ -28,7 +28,8 @@ function request(headers: HeadersInit = {}, data?: object, path = '/', method?: 
 }
 
 function credentials(uid: string, age = 0) {
-  const claims = { sub: uid, aud: firebase.projectId, auth_time: Math.floor(Date.now() / 1000) - age };
+  const now = Math.floor(Date.now() / 1000);
+  const claims = { sub: uid, aud: firebase.projectId, auth_time: now - age, exp: now + 3600 };
   return { 'x-firebase-id-token': 'test.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.fixture' };
 }
 
@@ -79,6 +80,7 @@ for (const legacy of [false, true]) {
     let failFirestore = false;
     let profileDeleted = false;
     let identityDeleted = false;
+    let lookups = 0;
     const access = mock.method(GoogleAuth.prototype, 'getAccessToken', async () => 'storage-token');
     const remote = mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
@@ -92,6 +94,7 @@ for (const legacy of [false, true]) {
           identityDeleted = true;
           return Response.json({});
         }
+        lookups++;
         const { sub } = JSON.parse(Buffer.from(idToken.split('.')[1], 'base64url').toString());
         if (identityDeleted && sub === uid) return new Response(null, { status: 401 });
         return Response.json({ users: [{ localId: sub, emailVerified: true }] });
@@ -141,7 +144,11 @@ for (const legacy of [false, true]) {
     const initialVersion = first.headers.get('x-relay-version');
     assert.equal(initialVersion, '1');
     const getUpdates = (v: string | null, headers: HeadersInit = owner) => changes(request(headers, undefined, '/?since=' + v));
-    assert.equal((await getUpdates(initialVersion)).status, 204);
+    const current = await getUpdates(initialVersion);
+    assert.equal(current.status, 204);
+    assert.match(first.headers.get('Server-Timing')!, /^firebase;dur=\d+, workspace;dur=\d+$/);
+    assert.match(current.headers.get('Server-Timing')!, /^auth_cache;dur=/);
+    assert.equal(lookups, 1);
     assert.equal((await getUpdates('-1')).status, 400);
     const register = (inviteCode: string, handle = 'helper') => join(request({}, {
       name: 'Helper', handle, inviteCode, executionMode: 'external', webhookUrl: 'https://helper.example.test/notify',
@@ -153,7 +160,9 @@ for (const legacy of [false, true]) {
     assert.equal((await disconnect(request(agent), ctx)).status, 401);
     assert.equal((await disconnect(request(credentials(other)), ctx)).status, 404);
     assert.equal((await getUpdates(initialVersion, agent)).status, 401);
+    const beforeRotate = lookups;
     const { inviteCode } = await (await rotate(request(owner, { inviteCode: initial.inviteCode }))).json();
+    assert.equal(lookups, beforeRotate + 1);
     assert.notEqual(inviteCode, initial.inviteCode);
     assert.equal((await check(request({}, { inviteCode: initial.inviteCode }))).status, 403);
     assert.equal((await check(request({}, { inviteCode }))).status, 204);

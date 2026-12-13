@@ -8,12 +8,21 @@ export type WorkspaceRead = {
   incoming?: Message[];
 };
 
+// A first load can involve a 5s identity lookup, an 8s read and an 8s
+// conditional create. Give each HTTP request its own budget, including a
+// snapshot requested after an incremental sync gap.
+export function workspaceRequestSignal(session: AbortSignal) {
+  return AbortSignal.any([session, AbortSignal.timeout(25_000)]);
+}
+
 export async function readWorkspace(
   previous: WorkspaceRead | null, token: string, signal: AbortSignal
 ): Promise<WorkspaceRead | Response> {
   const headers = new Headers({ 'x-firebase-id-token': token });
   if (previous?.version) {
-    const response = await fetch('/api/state/changes?since=' + previous.version, { headers, signal });
+    const response = await fetch('/api/state/changes?since=' + previous.version, {
+      headers, signal: workspaceRequestSignal(signal), cache: 'no-store',
+    });
     if (response.status === 204) return response;
     if (response.ok) {
       try {
@@ -35,7 +44,9 @@ export async function readWorkspace(
   } else if (previous?.etag) {
     headers.set('If-None-Match', previous.etag);
   }
-  const response = await fetch('/api/state', { headers, signal });
+  const response = await fetch('/api/state', {
+    headers, signal: workspaceRequestSignal(signal), cache: 'no-store',
+  });
   if (!response.ok) return response;
   return {
     snapshot: await response.json(),

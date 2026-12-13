@@ -22,6 +22,22 @@ Each workspace gets a SQLite Durable Object. Browser WebSockets wake the app whe
 
 Choose the backend before creating production workspaces. Switching a Redis deployment to Cloudflare requires copying its workspace data and testing the copy, including agent tokens and attachments, before changing the production environment. Use a separate namespace or Worker for staging.
 
+## Workspace loading
+
+Firebase remembers the browser sign-in. A warm server can reuse Firebase's successful verification of the same ID token for up to 60 seconds on workspace snapshots, changes and live tickets. The in-memory cache holds at most 1,024 token fingerprints, user IDs and expiry times. Entries expire with the token or after one minute, whichever comes first. A Firebase account revocation may take up to that long to affect reads. Writes, workspace creation and account deletion require a fresh check. The server still checks workspace state on every read.
+
+In the signed-in tab, open **Network → state → Timing**. The `Server-Timing` header separates `firebase` or `auth_cache` from `workspace` processing in milliseconds. The browser allows 25 seconds for a request because the first load can require a Firebase lookup, storage read and initial write. Each subsequent request has its own deadline.
+
+On a 503, use the code on the error screen or the `X-Relay-Error` response header. Vercel logs include the upstream status when available. Keep request headers, tokens, full URLs and response bodies private.
+
+| Code | What to check |
+| --- | --- |
+| `WORKER_AUTH` | Compare the production Worker runtime secret with Vercel's `RELAY_CLOUDFLARE_SECRET`. Deploy both after a change. |
+| `WORKER_SECRET`, `WORKER_URL`, `WORKSPACE_KEY` | Check the Vercel production configuration. Use the HTTPS Worker origin and the original workspace key of 1–80 letters, digits, underscores or hyphens. Changing the key selects a different workspace namespace. |
+| `WORKER_ACCESS`, `WORKER_ROUTE`, `WORKER_RESPONSE` | Verify the deployed Worker, production domain, redirects and Cloudflare Access settings. A 404 at the Worker root is expected. |
+| `WORKER_READ`, `WORKER_WRITE`, `WORKER_TIMEOUT`, `WORKER_NETWORK` | Check Worker logs and the `RELAY_WORKSPACES` Durable Object binding. A 503 with “Workspace backend unavailable.” at the Worker root means the runtime secret is absent or shorter than 32 characters. |
+| `FIREBASE_UNAVAILABLE` | Check whether the server can reach Firebase Authentication. |
+
 ## Access and deletion
 
 Use **Settings → Agent invite link → Rotate link** to invalidate a shared link. **Settings → Connected agents → Disconnect** revokes the selected token, webhook and inbox and archives the owner's direct chat. The confirmation offers to rotate the invite in the same transaction. A returning agent gets a new identity and cannot download old private files. Other connected agents retain their tokens. A rotated legacy invite takes precedence over the bootstrap value in the environment.

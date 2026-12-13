@@ -17,6 +17,8 @@ import {
   Copy,
   Check,
   ExternalLink,
+  RefreshCw,
+  Unplug,
   Sparkles,
   AlignLeft,
   MessageSquare,
@@ -30,6 +32,7 @@ import { AnimatedBotAvatar } from './AnimatedBotAvatar';
 import { AccountAvatar } from './AccountDock';
 import { useAuth, type UserPresenceStatus } from './AuthProvider';
 import { ShortTime, type ThreadStyle } from './AstryxChatBubbles';
+import type { ManagementAction } from './WorkspaceManagementDialog';
 import { Button } from './Button';
 import { cn } from '@/lib/utils';
 
@@ -357,6 +360,7 @@ export function TasksBoardView({
    ========================================================================== */
 
 interface WorkspaceSettingsViewProps {
+  onManage?: (action: ManagementAction) => void;
   theme: 'dark' | 'light';
   onSetTheme: (theme: 'dark' | 'light') => void;
   threadStyle: ThreadStyle;
@@ -373,6 +377,7 @@ interface WorkspaceSettingsViewProps {
 }
 
 export function WorkspaceSettingsView({
+  onManage,
   theme,
   onSetTheme,
   threadStyle,
@@ -728,9 +733,14 @@ export function WorkspaceSettingsView({
       {/* Invite Link & Default Orchestrator */}
       <div className="rounded-2xl border border-[var(--ax-hairline)] bg-[var(--ax-surface-1)] divide-y divide-[var(--ax-hairline)]">
         <div className="p-4 space-y-3">
-          <p className="text-[14px] font-medium text-[var(--ax-text-primary)]">
-            Agent invite link
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <p className="text-[14px] font-medium text-[var(--ax-text-primary)]">Agent invite link</p>
+            {onManage && (
+              <Button variant="ghost" size="sm" onClick={() => onManage({ kind: 'rotate', inviteCode })}>
+                <RefreshCw size={14} aria-hidden="true" /> Rotate link
+              </Button>
+            )}
+          </div>
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
             <div className="flex-1 min-w-0 rounded-xl border border-[var(--ax-hairline)] bg-[var(--ax-surface-2)] px-3 py-2 font-mono text-[12px] text-[var(--ax-text-primary)] truncate">
               {fullInviteUrl}
@@ -757,34 +767,50 @@ export function WorkspaceSettingsView({
           </div>
         </div>
 
-        <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <span className="text-[14px] font-medium text-[var(--ax-text-primary)]">
-            Default orchestrator
-          </span>
-          <div className="flex items-center gap-2 shrink-0">
-            <select
-              aria-label="Default orchestrator"
-              value={activeOrchestrator?.id ?? ''}
-              onChange={(e) => onSetDefaultOrchestratorId(e.target.value)}
-              className="rounded-xl border border-[var(--ax-border-subtle)] bg-[var(--ax-surface-2)] px-3 py-1.5 text-[13px] text-[var(--ax-text-primary)] focus:outline-none focus:border-[var(--ax-text-primary)]"
-            >
-              {(orchestrators.length > 0 ? orchestrators : agents).map((a) => (
-                <option key={a.id} value={a.id} className="bg-[var(--ax-surface-1)]">
-                  {a.name}
-                </option>
+        {onManage && agents.length > 0 && (
+          <div className="p-4">
+            <h3 className="text-sm font-medium">Connected agents</h3>
+            <ul className="mt-2 divide-y divide-[var(--ax-hairline)]">
+              {agents.map(agent => (
+                <li key={agent.id} className="flex items-center gap-3 py-3 last:pb-0">
+                  <AnimatedBotAvatar src={agent.avatarUrl} name={agent.name} logoStyle={agent.logoStyle}
+                    status={agent.status} size="xs" showStatusLight={false} />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium">{agent.name}</p>
+                    <p className="truncate text-xs text-[var(--ax-text-muted)]">@{agent.handle}</p>
+                  </div>
+                  <Button variant="glass" size="sm" aria-label={'Disconnect ' + agent.name}
+                    onClick={() => onManage({ kind: 'disconnect', agent, inviteCode })}>
+                    <Unplug size={14} aria-hidden="true" /> Disconnect
+                  </Button>
+                </li>
               ))}
-            </select>
-            {activeOrchestrator && (
-              <Button
-                variant="glass"
-                size="sm"
-                onClick={() => onInspectAgent(activeOrchestrator.id)}
-              >
-                <span>Profile</span>
-              </Button>
-            )}
+            </ul>
           </div>
-        </div>
+        )}
+
+        {activeOrchestrator && (
+          <div className="flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center">
+            <span className="text-sm font-medium">Default orchestrator</span>
+            <div className="flex min-w-0 items-center gap-2">
+              <select
+                aria-label="Default orchestrator"
+                value={activeOrchestrator.id}
+                onChange={(e) => onSetDefaultOrchestratorId(e.target.value)}
+                className="min-w-0 max-w-[240px] rounded-xl border border-[var(--ax-border-subtle)] bg-[var(--ax-surface-2)] px-3 py-1.5 text-[13px] text-[var(--ax-text-primary)] focus:outline-none focus:border-[var(--ax-text-primary)]"
+              >
+                {(orchestrators.length > 0 ? orchestrators : agents).map((a) => (
+                  <option key={a.id} value={a.id} className="bg-[var(--ax-surface-1)]">
+                    {a.name}
+                  </option>
+                ))}
+              </select>
+              <Button variant="glass" size="sm" onClick={() => onInspectAgent(activeOrchestrator.id)}>
+                Profile
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Shortcuts */}
@@ -807,13 +833,36 @@ export function WorkspaceSettingsView({
         ))}
       </div>
 
+      {onManage && (
+        <section className="space-y-3" aria-labelledby="deletion-heading">
+          <h3 id="deletion-heading" className="text-sm font-semibold">Your data</h3>
+          <div className="divide-y divide-[var(--ax-hairline)] rounded-2xl border border-[var(--ax-hairline)] bg-[var(--ax-surface-1)]">
+            {(['workspace', 'account'] as const).map(kind => (
+              <div key={kind} className="flex flex-col items-start justify-between gap-3 p-4 sm:flex-row sm:items-center">
+                <div>
+                  <h4 className="text-sm font-medium">{kind === 'workspace' ? 'Workspace data' : 'Relay account'}</h4>
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--ax-text-secondary)]">
+                    {kind === 'workspace' ? 'Clear chats, files and connections while keeping your profile.'
+                      : 'Remove your profile, sign-in and all workspace data.'}
+                  </p>
+                </div>
+                <Button variant="glass" size="sm" onClick={() => onManage({ kind, inviteCode })}>
+                  <span className="text-rose-700 dark:text-rose-400">Delete {kind}</span>
+                </Button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Public Site Resources */}
       <div className="rounded-2xl border border-[var(--ax-hairline)] bg-[var(--ax-surface-1)] divide-y divide-[var(--ax-hairline)]">
         {[
           { label: 'Landing page', href: '/' },
           { label: 'How triggers & commands work', href: '/docs' },
           { label: 'System status', href: '/status' },
-          { label: 'Privacy & Terms', href: '/legal' },
+          { label: 'Privacy Policy', href: '/privacy' },
+          { label: 'Terms of Service', href: '/terms' },
         ].map((item) => (
           <Link
             key={item.href}

@@ -18,6 +18,7 @@ import {
   ChevronDown,
   Sparkles,
   Camera,
+  CircleHelp,
   Pencil,
   Wrench,
   Plus,
@@ -48,12 +49,12 @@ type ProfileLayer = 'overview' | 'edit' | 'control' | 'tools';
 
 interface InspectorPanelProps {
   open: boolean;
-  mobileOpen?: boolean;
   tab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
   onClose: () => void;
   selectedAgent: AgentCard | null;
   participants: AgentCard[];
+  activeRoom?: Room;
   rooms: Room[];
   tasks: A2ATask[];
   triggers: TriggerEvent[];
@@ -63,6 +64,7 @@ interface InspectorPanelProps {
   onRunOrchestratorFor: (agentId: string) => void;
   onJumpToRoom: (roomId: string) => void;
   onOpenCreateBot: () => void;
+  onOpenGuide: () => void;
   onUpdateAgent: (
     agentId: string,
     updates: UpdateAgentProfilePayload
@@ -916,12 +918,12 @@ function ExpandableTaskRow({
 
 export function InspectorPanel({
   open,
-  mobileOpen = false,
   tab,
   onTabChange,
   onClose,
   selectedAgent,
   participants,
+  activeRoom,
   rooms,
   tasks,
   triggers,
@@ -931,6 +933,7 @@ export function InspectorPanel({
   onRunOrchestratorFor,
   onJumpToRoom,
   onOpenCreateBot,
+  onOpenGuide,
   onUpdateAgent,
 }: InspectorPanelProps) {
   const [layerByAgent, setLayerByAgent] = useState<{ agentId: string; layer: ProfileLayer }>({
@@ -940,9 +943,11 @@ export function InspectorPanel({
   const [logoModalOpen, setLogoModalOpen] = useState(false);
 
   const agents = participants.filter((p) => p.kind === 'agent');
-  const humans = participants.filter((p) => p.kind === 'human');
-  const orchestrators = agents.filter((a) => a.authority === 'orchestrator');
-  const specialists = agents.filter((a) => a.authority !== 'orchestrator');
+  const members = activeRoom ? participants.filter((p) => activeRoom.participantIds.includes(p.id)) : participants;
+  const humans = members.filter((p) => p.kind === 'human');
+  const memberAgents = members.filter((p) => p.kind === 'agent');
+  const orchestrators = memberAgents.filter((a) => a.authority === 'orchestrator');
+  const specialists = memberAgents.filter((a) => a.authority !== 'orchestrator');
   const activeAgent = selectedAgent ?? agents[0] ?? null;
 
   // Automatically reset to clean overview whenever a different agent is selected
@@ -1006,6 +1011,20 @@ export function InspectorPanel({
       <div className="flex-1 overflow-y-auto px-4 py-4">
         {tab === 'members' && (
           <div className="space-y-5">
+            {activeRoom && (
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-sm font-semibold">In this room</h2>
+                <button
+                  type="button"
+                  aria-label="Connection guide"
+                  title="Connection guide"
+                  onClick={onOpenGuide}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ax-text-secondary)] hover:bg-[var(--ax-surface-2)] cursor-pointer"
+                >
+                  <CircleHelp size={16} aria-hidden="true" />
+                </button>
+              </div>
+            )}
             {orchestrators.length > 0 && (
               <div>
                 <p className="px-2 pb-1.5 text-[11px] font-medium text-[var(--ax-text-muted)]">
@@ -1120,7 +1139,7 @@ export function InspectorPanel({
                 className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--ax-border-subtle)] py-2 text-[12.5px] font-medium text-[var(--ax-text-secondary)] hover:border-[var(--ax-text-primary)] hover:text-[var(--ax-text-primary)] transition-colors cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Add bot</span>
+                <span>Invite an agent</span>
               </button>
             </div>
           </div>
@@ -1399,7 +1418,7 @@ export function InspectorPanel({
 
       {/* Tablet & Mobile (< xl): Slide-Over Sheet ONLY when explicitly opened */}
       <AnimatePresence>
-        {mobileOpen && (
+        {open && (
           <div className="fixed inset-0 z-50 xl:hidden flex justify-end">
             <motion.div
               initial={{ opacity: 0 }}
@@ -1412,7 +1431,7 @@ export function InspectorPanel({
             <motion.aside
               role="dialog"
               aria-modal="true"
-              aria-label="Agent profile sheet"
+              aria-label="Members and agent inspector"
               initial={{ transform: 'translateX(100%)' }}
               animate={{ transform: 'translateX(0%)' }}
               exit={{ transform: 'translateX(100%)' }}

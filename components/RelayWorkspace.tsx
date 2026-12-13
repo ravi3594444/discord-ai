@@ -13,6 +13,7 @@ import {
   ArrowDown,
   WifiOff,
   AlertCircle,
+  Loader2,
   RefreshCw,
   Pause,
   Play,
@@ -39,6 +40,9 @@ import type {
   UpdateAgentProfilePayload,
   WorkspaceSnapshot,
 } from '@/lib/a2a-types';
+import { readWorkspace, type WorkspaceRead } from '@/lib/workspace-client';
+import { mergeMessages } from '@/lib/workspace-sync';
+import { WorkspaceManagementDialog, type ManagementAction } from './WorkspaceManagementDialog';
 import { filterMessages } from '@/lib/a2a-engine';
 import { WorkspaceSidebar, type WorkspaceViewId } from './WorkspaceSidebar';
 import { MessageStream } from './MessageStream';
@@ -57,7 +61,8 @@ import {
 import { useAuth } from './AuthProvider';
 import { InstallAppButton } from './InstallAppButton';
 import { AsciiPondCanvas } from './AsciiPondCanvas';
-import { WorkspaceArrival, WorkspaceGuide, WorkspaceOverview } from './WorkspaceExperience';
+import { WorkspaceArrival, WorkspaceGuide } from './WorkspaceExperience';
+import { LegalLinks } from './LegalLinks';
 import { cn } from '@/lib/utils';
 
 interface RelayWorkspaceProps {
@@ -83,6 +88,7 @@ export function RelayWorkspace(props: RelayWorkspaceProps) {
             </button>
           ) : <p role="status">Checking your account…</p>}
           {authError && <p role="alert">{authError}</p>}
+          <LegalLinks className="mt-4 text-xs text-[var(--ax-text-secondary)]" />
         </div>
         <div className="relay-gate-art"><AsciiPondCanvas mode="koi" transparent /></div>
       </main>
@@ -143,6 +149,10 @@ function RelayWorkspaceSession({
     initialSnapshot.meetings ?? []
   );
   const [triggers, setTriggers] = useState<TriggerEvent[]>(initialSnapshot.triggers);
+  const lastRead = useRef<WorkspaceRead | null>(null);
+  const refreshWorkspace = useRef<(() => Promise<void>) | null>(null);
+  const [management, setManagement] = useState<ManagementAction | null>(null);
+  const [lockedDeletion, setLockedDeletion] = useState<'account' | 'workspace' | null>(null);
   const [inviteCode, setInviteCode] = useState<string>(initialSnapshot.inviteCode);
 
   const [activeView, setActiveView] = useState<WorkspaceViewId>('chat');
@@ -164,7 +174,6 @@ function RelayWorkspaceSession({
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [inspectorOpen, setInspectorOpen] = useState(Boolean(initialAgentJoined));
-  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(Boolean(initialAgentJoined));
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>(
     initialAgentJoined ? 'card' : 'members'
   );
@@ -190,7 +199,8 @@ function RelayWorkspaceSession({
 
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
-  const [connectionState, setConnectionState] = useState<'connected' | 'reconnecting' | 'offline'>(durable ? 'reconnecting' : 'connected');
+  const [workspaceReady, setWorkspaceReady] = useState(!durable);
+  const [connectionState, setConnectionState] = useState<'loading' | 'connected' | 'reconnecting' | 'offline' | 'unavailable' | 'sign-in-required'>(durable ? 'loading' : 'connected');
   const [reconnectNonce, setReconnectNonce] = useState(0);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
   const [reactionsByMessage, setReactionsByMessage] = useState<Record<string, string[]>>({});
@@ -340,6 +350,7 @@ function RelayWorkspaceSession({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setPaletteOpen((prev) => !prev);
@@ -396,9 +407,10 @@ function RelayWorkspaceSession({
     };
   }, []);
 
-  // Cloudflare sends change notifications. Redis deployments use conditional refreshes.
+  // Open the workspace over HTTP first. WebSockets keep it current when available.
   useEffect(() => {
-    if (!durable || !user) return;
+    if (!durable || !user || lockedDeletion) return;
+    const signedInUser = user;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -406,12 +418,18 @@ function RelayWorkspaceSession({
     let socket: WebSocket | null = null;
     let connecting = false;
     let socketReady = false;
-    let reconnectDelay = 1000;
-    let revision: string | null = null;
+    let reconnectDelay = 2000;
     let delay = 2000;
-    let lastRefresh = 0;
     let running = false;
     let pending = false;
+
+    function scheduleRefresh(wait: number) {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = undefined;
+        void refresh();
+      }, wait);
+    }
 
     async function refresh() {
       if (controller.signal.aborted || document.hidden || !navigator.onLine) return;
@@ -420,64 +438,115 @@ function RelayWorkspaceSession({
         return;
       }
       clearTimeout(timer);
+      timer = undefined;
       running = true;
-      lastRefresh = Date.now();
-      let retry = false;
+      let refreshed = false;
+      let signInRequired = false;
       try {
-        const headers = new Headers({ 'x-firebase-id-token': await user!.getIdToken() });
-        if (revision) headers.set('If-None-Match', revision);
-        const response = await fetch('/api/state', { headers, signal: controller.signal });
-        if (response.status === 304) {
-          delay = live ? 2000 : Math.min(delay * 2, 15000);
-          if (!live || socketReady) setConnectionState('connected');
-          return;
-        }
-        if (!response.ok) throw new Error('Workspace refresh failed.');
-        const snapshot: WorkspaceSnapshot = await response.json();
+        const previous = lastRead.current;
+        const result = await readWorkspace(
+          previous, await signedInUser.getIdToken(),
+          AbortSignal.any([controller.signal, AbortSignal.timeout(10000)])
+        );
         if (controller.signal.aborted) return;
-        revision = response.headers.get('etag');
-        delay = 2000;
-        setParticipants(snapshot.participants);
-        setRooms(snapshot.rooms);
-        setMessages(snapshot.messages);
-        setTasks(snapshot.tasks);
-        setMeetings(snapshot.meetings);
-        setTriggers(snapshot.triggers);
-        setInviteCode(snapshot.inviteCode);
-        if (!live || socketReady) setConnectionState('connected');
-        if (snapshot.messages.at(-1)?.authorId !== 'human-you') clearPendingState();
+        if (result instanceof Response) {
+          if (result.status === 423) {
+            const { deleting } = await result.json();
+            if (!controller.signal.aborted && (deleting === 'account' || deleting === 'workspace')) {
+              setLockedDeletion(deleting);
+              setManagement(current => current?.kind === deleting ? current : { kind: deleting, inviteCode: '' });
+            }
+            return;
+          }
+          if (result.status !== 304 && result.status !== 204) {
+            signInRequired = result.status === 401;
+            if (signInRequired) {
+              lastRead.current = null;
+              setWorkspaceReady(false);
+              setParticipants([]);
+              setMessages([]);
+              setTasks([]);
+              setMeetings([]);
+              setTriggers([]);
+              setRooms(initialSnapshot.rooms);
+              setInviteCode('');
+            }
+            throw new Error('Workspace refresh failed.');
+          }
+          delay = Math.min(delay * 2, 15000);
+        } else {
+          const { snapshot, incoming } = result;
+          lastRead.current = result;
+          delay = 2000;
+          if (snapshot.participants !== previous?.snapshot.participants) setParticipants(snapshot.participants);
+          if (snapshot.rooms !== previous?.snapshot.rooms) setRooms(snapshot.rooms);
+          if (snapshot.tasks !== previous?.snapshot.tasks) setTasks(snapshot.tasks);
+          if (snapshot.meetings !== previous?.snapshot.meetings) setMeetings(snapshot.meetings);
+          if (snapshot.triggers !== previous?.snapshot.triggers) setTriggers(snapshot.triggers);
+          if (snapshot.inviteCode !== previous?.snapshot.inviteCode) setInviteCode(snapshot.inviteCode);
+          if (!incoming) {
+            setMessages(snapshot.messages);
+            if (snapshot.messages.at(-1)?.authorId !== 'human-you') clearPendingState();
+          } else if (incoming.length) {
+            // A send acknowledgement may have arrived while the read was in flight.
+            setMessages(current => mergeMessages(current, incoming));
+            const unread: Record<string, number> = {};
+            for (const message of incoming) {
+              if (message.authorId === 'human-you') continue;
+              if (message.roomId === activeRoomIdRef.current) clearPendingState();
+              else unread[message.roomId] = (unread[message.roomId] ?? 0) + 1;
+            }
+            if (Object.keys(unread).length) {
+              setUnreadByRoom(current => {
+                const next = { ...current };
+                for (const [id, count] of Object.entries(unread)) next[id] = (next[id] ?? 0) + count;
+                return next;
+              });
+            }
+          }
+        }
+        if (controller.signal.aborted || !navigator.onLine) return;
+        refreshed = true;
+        setWorkspaceReady(true);
+        setConnectionState('connected');
       } catch {
-        if (!controller.signal.aborted) setConnectionState('reconnecting');
+        if (!controller.signal.aborted && navigator.onLine) {
+          setConnectionState(signInRequired ? 'sign-in-required' : 'unavailable');
+        }
         delay = Math.min(delay * 2, 15000);
-        retry = true;
       } finally {
         running = false;
-        const refreshAgain = pending && !retry;
+        const refreshAgain = pending && refreshed;
         pending = false;
         if (!controller.signal.aborted && !document.hidden && navigator.onLine) {
-          if (!live || retry || refreshAgain) {
-            timer = setTimeout(() => void refresh(), refreshAgain ? 0 : delay);
-          }
+          if (refreshed && live && !reconnectTimer) void connect();
+          if (refreshAgain) scheduleRefresh(0);
+          else if (!refreshed || !live) scheduleRefresh(delay);
+          else if (!socketReady) scheduleRefresh(15000);
         }
       }
     }
 
     function scheduleReconnect() {
       if (controller.signal.aborted || document.hidden || !navigator.onLine) return;
-      setConnectionState('reconnecting');
-      if (Date.now() - lastRefresh >= 15000) void refresh();
+      if (!timer && !running) scheduleRefresh(15000);
       clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(() => void connect(), reconnectDelay + Math.random() * 250);
-      reconnectDelay = Math.min(reconnectDelay * 2, 15000);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = undefined;
+        void connect();
+      }, reconnectDelay + Math.random() * 500);
+      reconnectDelay = Math.min(reconnectDelay * 2, 60000);
     }
 
     async function connect() {
       if (controller.signal.aborted || document.hidden || !navigator.onLine || connecting || socket) return;
       connecting = true;
       try {
-        const token = await user!.getIdToken();
+        const token = await signedInUser.getIdToken();
         const response = await fetch('/api/live/ticket', {
-          headers: { 'x-firebase-id-token': token }, signal: controller.signal, cache: 'no-store',
+          headers: { 'x-firebase-id-token': token },
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+          cache: 'no-store',
         });
         if (!response.ok) throw new Error('Workspace live connection unavailable.');
         const { url, protocol, ticket } = await response.json();
@@ -490,17 +559,18 @@ function RelayWorkspaceSession({
           if (data === 'ready') {
             clearTimeout(handshakeTimer);
             socketReady = true;
-            reconnectDelay = 1000;
+            reconnectDelay = 2000;
             void refresh();
           } else if (data === 'changed') {
             void refresh();
           }
         };
-        connection.onclose = () => {
+        connection.onclose = event => {
           if (socket !== connection) return;
           clearTimeout(handshakeTimer);
           socket = null;
           socketReady = false;
+          if (event.code === 1008) void refresh();
           scheduleReconnect();
         };
       } catch {
@@ -512,14 +582,17 @@ function RelayWorkspaceSession({
 
     const wake = () => {
       clearTimeout(timer);
+      timer = undefined;
       clearTimeout(reconnectTimer);
-      if (!live || socketReady) void refresh();
-      else void connect();
+      reconnectTimer = undefined;
+      if (navigator.onLine) void refresh();
+      else setConnectionState('offline');
     };
+    refreshWorkspace.current = refresh;
     document.addEventListener('visibilitychange', wake);
-    window.addEventListener('online', wake);
     wake();
     return () => {
+      refreshWorkspace.current = null;
       controller.abort();
       clearTimeout(timer);
       clearTimeout(reconnectTimer);
@@ -528,9 +601,8 @@ function RelayWorkspaceSession({
       socket = null;
       connection?.close();
       document.removeEventListener('visibilitychange', wake);
-      window.removeEventListener('online', wake);
     };
-  }, [durable, live, user, clearPendingState, reconnectNonce]);
+  }, [durable, live, user, clearPendingState, reconnectNonce, initialSnapshot.rooms, lockedDeletion]);
 
   // Real Server-Sent Events connection — zero polling
   useEffect(() => {
@@ -896,7 +968,6 @@ function RelayWorkspaceSession({
     setSelectedAgentId(agentId);
     setInspectorTab('card');
     setInspectorOpen(true);
-    setMobileInspectorOpen(true);
   }, []);
 
   const handleMessageAgent = useCallback(
@@ -1375,6 +1446,21 @@ function RelayWorkspaceSession({
     }
   };
 
+  const connectionNotice = {
+    loading: null,
+    connected: null,
+    reconnecting: 'Reconnecting to Relay…',
+    offline: 'You’re offline. Workspace updates resume when you reconnect.',
+    unavailable: workspaceReady ? 'Couldn’t refresh your workspace.' : 'Relay couldn’t load your workspace right now.',
+    'sign-in-required': 'Sign in again to open your workspace.',
+  }[connectionState];
+
+  const retryWorkspace = () => {
+    if (!navigator.onLine) return;
+    setConnectionState(workspaceReady ? 'reconnecting' : 'loading');
+    setReconnectNonce((value) => value + 1);
+  };
+
   return (
     <div className="relay-workspace flex h-dvh w-full overflow-hidden bg-[var(--ax-canvas)] text-[var(--ax-text-primary)]" data-theme={theme}>
       <WorkspaceArrival />
@@ -1430,7 +1516,6 @@ function RelayWorkspaceSession({
                     } else {
                       setInspectorTab('members');
                       setInspectorOpen(true);
-                      setMobileInspectorOpen(true);
                     }
                   }}
                   className="relay-room-title min-w-0 inline-flex items-center gap-2.5 rounded-lg py-1 cursor-pointer"
@@ -1510,7 +1595,7 @@ function RelayWorkspaceSession({
                   onClick={() => setListenMenuOpen((prev) => !prev)}
                   aria-expanded={listenMenuOpen}
                   aria-haspopup="menu"
-                  aria-label="Channel bot listen mode"
+                  aria-label="Agent replies"
                   className={cn(
                     'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors cursor-pointer',
                     listenMenuOpen
@@ -1529,7 +1614,7 @@ function RelayWorkspaceSession({
                     {(activeRoom.listenMode ?? 'smart') === 'mention'
                       ? 'Mentions'
                       : (activeRoom.listenMode ?? 'smart') === 'open'
-                        ? 'All bots'
+                        ? 'Open'
                         : 'Smart'}
                   </span>
                   <ChevronDown className="h-3 w-3 opacity-60" aria-hidden="true" />
@@ -1539,7 +1624,7 @@ function RelayWorkspaceSession({
                   {listenMenuOpen && (
                     <motion.div
                       role="menu"
-                      aria-label="Choose how bots listen in this channel"
+                      aria-label="Choose when agents receive messages"
                       initial={{ opacity: 0, y: 6, scale: 0.98 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: 4, scale: 0.98 }}
@@ -1547,27 +1632,27 @@ function RelayWorkspaceSession({
                       className="absolute right-0 top-10 z-30 w-[300px] rounded-xl border border-[var(--ax-border-subtle)] bg-[var(--ax-surface-1)] p-1.5 shadow-[0_16px_42px_-12px_rgba(0,0,0,0.65)]"
                     >
                       <div className="px-2.5 py-1.5 text-[11px] font-medium text-[var(--ax-text-muted)]">
-                        #{activeRoom.name} attention routing
+                        Agent replies in #{activeRoom.name}
                       </div>
                       {(
                         [
                           {
                             id: 'smart' as const,
-                            label: 'Smart Listen',
+                            label: 'Smart',
                             icon: Sparkles,
-                            desc: 'Responds to plans, names, questions & follow-ups (max 2 bots). Ignores casual chatter.',
+                            desc: 'Routes relevant questions and follow-ups automatically.',
                           },
                           {
                             id: 'mention' as const,
-                            label: 'Mentions Only',
+                            label: 'Mentions only',
                             icon: AtSign,
-                            desc: 'Silent unless you tag @handle, @everyone, or click Reply.',
+                            desc: 'Sends messages when you tag an agent or reply to it.',
                           },
                           {
                             id: 'open' as const,
-                            label: 'All Bots Listen',
+                            label: 'Open discussion',
                             icon: Radio,
-                            desc: 'Open roundtable (up to 3 relevant bots). Still blocks loops & casual noise.',
+                            desc: 'Invites several relevant agents to join a discussion.',
                           },
                         ] as const
                       ).map((opt) => {
@@ -1612,10 +1697,7 @@ function RelayWorkspaceSession({
 
             <button
               type="button"
-              onClick={() => {
-                setInspectorOpen((prev) => !prev);
-                setMobileInspectorOpen((prev) => !prev);
-              }}
+              onClick={() => setInspectorOpen((prev) => !prev)}
               aria-expanded={inspectorOpen}
               aria-label={inspectorOpen ? 'Hide members and details panel' : 'Show members and details panel'}
               title="Members & details ( ] )"
@@ -1630,7 +1712,7 @@ function RelayWorkspaceSession({
             </button>
 
             {/* Inline Channel Search Input (Desktop sm+) */}
-            {activeView === 'chat' ? (
+            {activeView === 'chat' && (
               <div className="relay-room-search relative hidden sm:flex items-center">
                 <input
                   type="text"
@@ -1661,33 +1743,25 @@ function RelayWorkspaceSession({
                   </button>
                 )}
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setPaletteOpen(true)}
-                aria-label="Search or run command"
-                title="Command palette (⌘K)"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ax-text-muted)] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] hover:text-[var(--ax-text-primary)] transition-colors cursor-pointer"
-              >
-                <Search className="h-4 w-4" aria-hidden="true" />
-              </button>
             )}
 
-            {/* Mobile Search Icon */}
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
               aria-label="Search or run command"
-              className="inline-flex sm:hidden h-8 w-8 items-center justify-center rounded-lg text-[var(--ax-text-muted)] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] hover:text-[var(--ax-text-primary)] transition-colors cursor-pointer"
+              title="Command palette (⌘K)"
+              className={cn(
+                'inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ax-text-muted)] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] hover:text-[var(--ax-text-primary)] transition-colors cursor-pointer',
+                activeView === 'chat' && 'sm:hidden'
+              )}
             >
               <Search className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </header>
 
-        {/* Quiet Live Connection Banner — ONLY renders if SSE drops or offline */}
         <AnimatePresence>
-          {connectionState !== 'connected' && (
+          {workspaceReady && connectionNotice && (
             <motion.div
               role="alert"
               initial={{ height: 0, opacity: 0 }}
@@ -1699,16 +1773,13 @@ function RelayWorkspaceSession({
               <div className="mx-auto flex max-w-[1040px] items-center justify-between gap-3 py-2 text-[12.5px] text-amber-700 dark:text-amber-300">
                 <span className="inline-flex items-center gap-2 min-w-0">
                   <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">
-                    {connectionState === 'offline'
-                      ? 'You appear to be offline — messages will resume when reconnected.'
-                      : durable ? 'Loading your workspace…' : 'Reconnecting to live stream…'}
-                  </span>
+                  <span>{connectionNotice}</span>
                 </span>
                 <button
                   type="button"
-                  onClick={() => setReconnectNonce((n) => n + 1)}
-                  className="inline-flex shrink-0 items-center gap-1 font-medium underline underline-offset-2 hover:opacity-80 cursor-pointer"
+                  onClick={retryWorkspace}
+                  disabled={connectionState === 'offline'}
+                  className="inline-flex shrink-0 items-center gap-1 font-medium underline underline-offset-2 hover:opacity-80 cursor-pointer disabled:cursor-default disabled:opacity-50"
                 >
                   <RefreshCw className="h-3 w-3" aria-hidden="true" />
                   <span>Retry</span>
@@ -1815,52 +1886,78 @@ function RelayWorkspaceSession({
                 onScroll={handleStreamScroll}
                 className="relay-chat-scroll relative h-full overflow-y-auto"
               >
-                <MessageStream
-                  onDownloadAttachment={user ? async (attachment) => {
-                    try {
-                      const response = await fetch(attachment.downloadPath, {
-                        headers: { 'x-firebase-id-token': await user.getIdToken() },
-                      });
-                      if (!response.ok) throw new Error('Download failed.');
-                      const url = URL.createObjectURL(await response.blob());
-                      const link = document.createElement('a');
-                      link.href = url;
-                      link.download = attachment.name;
-                      link.click();
-                      setTimeout(() => URL.revokeObjectURL(url), 1000);
-                    } catch {
-                      showToast('Could not download this attachment.', 'error');
+                {workspaceReady ? (
+                  <MessageStream
+                    onDownloadAttachment={user ? async (attachment) => {
+                      try {
+                        const response = await fetch(attachment.downloadPath, {
+                          headers: { 'x-firebase-id-token': await user.getIdToken() },
+                        });
+                        if (!response.ok) throw new Error('Download failed.');
+                        const url = URL.createObjectURL(await response.blob());
+                        const link = document.createElement('a');
+                        link.href = url;
+                        link.download = attachment.name;
+                        link.click();
+                        setTimeout(() => URL.revokeObjectURL(url), 1000);
+                      } catch {
+                        showToast('Could not download this attachment.', 'error');
+                      }
+                    } : undefined}
+                    messages={roomMessages}
+                    archivedRooms={rooms}
+                    participants={effectiveParticipants}
+                    tasks={tasks}
+                    activeRoomTasks={activeRoomTasks}
+                    liveStreamMessageIds={liveStreamMessageIds}
+                    pendingAgent={pendingAgent}
+                    pendingLabel={pendingLabel}
+                    roomName={
+                      activeRoom.kind === 'channel' ? `#${activeRoom.name}` : activeRoom.name
                     }
-                  } : undefined}
-                  messages={roomMessages}
-                  participants={effectiveParticipants}
-                  tasks={tasks}
-                  activeRoomTasks={activeRoomTasks}
-                  liveStreamMessageIds={liveStreamMessageIds}
-                  pendingAgent={pendingAgent}
-                  pendingLabel={pendingLabel}
-                  roomName={
-                    activeRoom.kind === 'channel' ? `#${activeRoom.name}` : activeRoom.name
-                  }
-                  isDirectMessage={activeRoom.kind === 'dm'}
-                  threadStyle={threadStyle}
-                  loading={false}
-                  searchQuery={searchQuery}
-                  onOpenGuide={() => setGuideOpen(true)}
-                  reactionsByMessage={reactionsByMessage}
-                  replyQuotesByMessage={replyQuotesByMessage}
-                  highlightedMessageId={highlightedMessageId}
-                  onToggleReaction={handleToggleReaction}
-                  onReplyToMessage={handleReplyToMessage}
-                  onJumpToMessage={handleJumpToMessage}
-                  onClearSearch={() => {
-                    setSearchQuery('');
-                    setKindFilter('all');
-                  }}
-                  onInspectAgent={handleInspectAgent}
-                  onQuickMention={handleQuickMention}
-                  onDelegateToAgent={handleDelegateToAgent}
-                />
+                    isDirectMessage={activeRoom.kind === 'dm'}
+                    threadStyle={threadStyle}
+                    searchQuery={searchQuery}
+                    onOpenGuide={() => setGuideOpen(true)}
+                    reactionsByMessage={reactionsByMessage}
+                    replyQuotesByMessage={replyQuotesByMessage}
+                    highlightedMessageId={highlightedMessageId}
+                    onToggleReaction={handleToggleReaction}
+                    onReplyToMessage={activeRoom.archivedAgentId ? undefined : handleReplyToMessage}
+                    onJumpToMessage={handleJumpToMessage}
+                    onClearSearch={() => {
+                      setSearchQuery('');
+                      setKindFilter('all');
+                    }}
+                    onInspectAgent={handleInspectAgent}
+                    onQuickMention={handleQuickMention}
+                    onDelegateToAgent={handleDelegateToAgent}
+                  />
+                ) : (
+                  <div className="flex min-h-full flex-col items-center justify-center gap-3 px-6 py-12 text-center">
+                    {connectionState === 'loading' || connectionState === 'reconnecting' ? (
+                      <p role="status" className="flex items-center gap-2 text-sm text-[var(--ax-text-secondary)]">
+                        <Loader2 size={17} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                        Opening your workspace…
+                      </p>
+                    ) : (
+                      <>
+                        <div role="alert">
+                          <h2 className="font-display text-lg font-semibold">Workspace unavailable</h2>
+                          <p className="mt-1 text-sm text-[var(--ax-text-secondary)]">{connectionNotice}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={retryWorkspace}
+                          disabled={connectionState === 'offline'}
+                          className="relay-cta"
+                        >
+                          <RefreshCw size={14} aria-hidden="true" /> Try again
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
                 <div ref={streamEndRef} />
               </div>
 
@@ -1884,28 +1981,35 @@ function RelayWorkspaceSession({
               </AnimatePresence>
             </div>
 
-            <GrokComposer
-              room={activeRoom}
-              participants={effectiveParticipants}
-              mode={composerMode}
-              onModeChange={setComposerMode}
-              defaultAssigneeId={handoffTargetId}
-              defaultOrchestratorId={orchestratorTargetId}
-              prefillMention={prefillMention}
-              replyTarget={replyTarget}
-              onCancelReply={() => setReplyTarget(null)}
-              isAgentActive={isRoomLiveActive}
-              activeStatusText={composerActiveStatusText}
-              canAttach={Boolean(user && activeRoom.kind === 'dm' &&
-                agents.some((agent) => agent.executionMode === 'external' &&
-                  activeRoom.participantIds.includes(agent.id)))}
-              onSendMessage={handleSendMessage}
-              onCreateTask={handleCreateTask}
-              onRunOrchestrator={handleRunOrchestrator}
-              onStartMeeting={handleStartMeeting}
-              onOpenCreateBot={handleOpenInvite}
-              onNavigateView={(view) => setActiveView(view)}
-            />
+            {workspaceReady && activeRoom.archivedAgentId && (
+              <p className="mx-auto mb-5 px-4 py-3 text-center text-sm text-[var(--ax-text-secondary)]">
+                This agent was disconnected. You can still read the conversation and download its files.
+              </p>
+            )}
+            {workspaceReady && !activeRoom.archivedAgentId && (
+              <GrokComposer
+                room={activeRoom}
+                participants={effectiveParticipants}
+                mode={composerMode}
+                onModeChange={setComposerMode}
+                defaultAssigneeId={handoffTargetId}
+                defaultOrchestratorId={orchestratorTargetId}
+                prefillMention={prefillMention}
+                replyTarget={replyTarget}
+                onCancelReply={() => setReplyTarget(null)}
+                isAgentActive={isRoomLiveActive}
+                activeStatusText={composerActiveStatusText}
+                canAttach={Boolean(user && activeRoom.kind === 'dm' &&
+                  agents.some((agent) => agent.executionMode === 'external' &&
+                    activeRoom.participantIds.includes(agent.id)))}
+                onSendMessage={handleSendMessage}
+                onCreateTask={handleCreateTask}
+                onRunOrchestrator={handleRunOrchestrator}
+                onStartMeeting={handleStartMeeting}
+                onOpenCreateBot={handleOpenInvite}
+                onNavigateView={(view) => setActiveView(view)}
+              />
+            )}
           </>
         ) : (
           <div className="flex-1 overflow-y-auto">
@@ -1941,6 +2045,7 @@ function RelayWorkspaceSession({
 
             {activeView === 'settings' && (
               <WorkspaceSettingsView
+                onManage={durable && workspaceReady && inviteCode ? setManagement : undefined}
                 theme={theme}
                 onSetTheme={applyTheme}
                 threadStyle={threadStyle}
@@ -1976,29 +2081,15 @@ function RelayWorkspaceSession({
         />
       </main>
 
-      {activeView === 'chat' && !inspectorOpen && (
-        <WorkspaceOverview
-          room={activeRoom}
-          participants={effectiveParticipants}
-          connectionState={connectionState}
-          onInspectAgent={handleInspectAgent}
-          onOpenGuide={() => setGuideOpen(true)}
-          onOpenInvite={handleOpenInvite}
-        />
-      )}
-
       {/* Tier 3: Docked Right Members & Layered Agent Inspector */}
       <InspectorPanel
         open={inspectorOpen}
-        mobileOpen={mobileInspectorOpen}
         tab={inspectorTab}
         onTabChange={setInspectorTab}
-        onClose={() => {
-          setInspectorOpen(false);
-          setMobileInspectorOpen(false);
-        }}
+        onClose={() => setInspectorOpen(false)}
         selectedAgent={selectedAgent}
         participants={effectiveParticipants}
+        activeRoom={activeView === 'chat' ? activeRoom : undefined}
         rooms={rooms}
         tasks={tasks}
         triggers={triggers}
@@ -2008,6 +2099,7 @@ function RelayWorkspaceSession({
         onRunOrchestratorFor={handleRunOrchestratorFor}
         onJumpToRoom={handleSelectRoom}
         onOpenCreateBot={handleOpenInvite}
+        onOpenGuide={() => setGuideOpen(true)}
         onUpdateAgent={handleUpdateAgent}
       />
 
@@ -2055,6 +2147,7 @@ function RelayWorkspaceSession({
         <WorkspaceGuide
           inviteCode={inviteCode}
           connectedAgent={connectedAgent}
+          theme={theme}
           onClose={closeGuide}
           onFinish={() => {
             closeGuide();
@@ -2063,6 +2156,27 @@ function RelayWorkspaceSession({
         />
       )}
 
+      {management && user && (
+        <WorkspaceManagementDialog
+          key={management.kind}
+          action={management}
+          locked={Boolean(lockedDeletion)}
+          onLocked={scope => {
+            setLockedDeletion(scope);
+            setManagement(current => current?.kind === scope ? current : { kind: scope, inviteCode: '' });
+          }}
+          onCancel={() => setManagement(null)}
+          onChanged={(notice, newInvite) => {
+            if (newInvite) setInviteCode(newInvite);
+            if (management.kind === 'disconnect' && selectedAgentId === management.agent.id) {
+              setInspectorOpen(false);
+            }
+            setManagement(null);
+            showToast(notice);
+            void refreshWorkspace.current?.();
+          }}
+        />
+      )}
       <InviteModal
         open={inviteModalOpen}
         inviteCode={inviteCode}

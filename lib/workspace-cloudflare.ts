@@ -17,7 +17,7 @@ function configuration(workspaceId: string) {
 }
 
 export async function cloudflareWorkspaceRequest(
-  workspaceId: string, resource: 'state' | 'webhook-claim', body?: unknown
+  workspaceId: string, resource: 'state' | 'webhook-claim' | 'changes' | 'replace' | 'invite', body?: unknown
 ): Promise<Response> {
   const { base, secret, workspace } = configuration(workspaceId);
   return fetch(new URL('/internal/' + workspace + '/' + resource, base), {

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { LegalLinks } from '@/components/LegalLinks';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -211,13 +212,11 @@ export default function StatusPage() {
           ))}
         </div>
 
-        <footer className="pt-2 flex items-center justify-between text-[12.5px] text-[var(--ax-text-muted)]">
+        <footer className="pt-2 flex flex-wrap items-center justify-between gap-3 text-[12.5px] text-[var(--ax-text-muted)]">
           <Link href="/docs" className="hover:text-[var(--ax-text-primary)] transition-colors">
             How triggers work
           </Link>
-          <Link href="/legal" className="hover:text-[var(--ax-text-primary)] transition-colors">
-            Privacy &amp; Terms
-          </Link>
+          <LegalLinks />
         </footer>
       </main>
     </div>

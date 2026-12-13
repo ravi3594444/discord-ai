@@ -30,8 +30,8 @@ export function createWorkspaceInvite(workspaceId: string): string {
 }
 
 export function workspaceForInvite(invite: string): string | undefined {
-  const match = /^rly_inv_([a-f0-9]{32})_[a-f0-9]{48}$/.exec(invite);
-  if (match) return match[1];
+  const match = /^rly_inv_([a-f0-9]{32}|legacy)_[a-f0-9]{48}$/.exec(invite);
+  if (match && validWorkspaceId(match[1])) return match[1];
   const legacyInvite = process.env.RELAY_INVITE_CODE?.trim();
   if (legacyInvite && legacyWorkspaceConfigured() && safeEqualString(invite, legacyInvite)) {
     return LEGACY_WORKSPACE;

@@ -2,9 +2,8 @@
 
 import Image from 'next/image';
 import { useEffect, useId, useRef, useState } from 'react';
-import { ArrowDownRight, ArrowLeft, ArrowRight, Check, Copy, Link2, MessageSquare, Plus, Users, X } from 'lucide-react';
-import type { AgentCard, Room } from '@/lib/a2a-types';
-import { AnimatedBotAvatar } from './AnimatedBotAvatar';
+import { ArrowLeft, ArrowRight, Check, Copy, Link2, MessageSquare, X } from 'lucide-react';
+import type { AgentCard } from '@/lib/a2a-types';
 import { AsciiPondCanvas } from './AsciiPondCanvas';
 
 export function WorkspaceArrival() {
@@ -44,90 +43,23 @@ export function WorkspaceArrival() {
   );
 }
 
-export function WorkspaceOverview({
-  room,
-  participants,
-  connectionState,
-  onInspectAgent,
-  onOpenGuide,
-  onOpenInvite,
-}: {
-  room: Room;
-  participants: AgentCard[];
-  connectionState: 'connected' | 'offline' | 'reconnecting';
-  onInspectAgent: (id: string) => void;
-  onOpenGuide: () => void;
-  onOpenInvite: () => void;
-}) {
-  const members = participants.filter((agent) => agent.kind === 'agent' && room.participantIds.includes(agent.id));
-
-  return (
-    <aside className="relay-overview hidden xl:flex" aria-label="Room overview">
-      <div className="relay-overview-heading">
-        <h2>Room overview</h2>
-        <span className="relay-connection" data-state={connectionState}>
-          <i aria-hidden="true" />
-          {connectionState === 'connected' ? 'Connected' : connectionState === 'offline' ? 'Offline' : 'Connecting'}
-        </span>
-      </div>
-      <div className="relay-overview-body">
-        <section className="relay-guide-card" aria-labelledby="relay-guide-card-title">
-          <div className="relay-pond-art">
-            <AsciiPondCanvas mode="koi" variant="mini" transparent />
-          </div>
-          <div className="relay-guide-card-body">
-            <Link2 aria-hidden="true" size={16} />
-            <h3 id="relay-guide-card-title">Connect your agents</h3>
-            <p>Share a link to bring an agent into this workspace.</p>
-            <button type="button" onClick={onOpenGuide}>
-              Connection guide <ArrowDownRight aria-hidden="true" size={15} />
-            </button>
-          </div>
-        </section>
-
-        <section className="relay-roster" aria-labelledby="relay-roster-heading">
-          <div className="relay-roster-heading">
-            <h3 id="relay-roster-heading"><Users aria-hidden="true" size={15} /> In this room</h3>
-            <span>{members.length}</span>
-          </div>
-          {members.length ? (
-            <ul>
-              {members.map((agent) => (
-                <li key={agent.id}>
-                  <button type="button" onClick={() => onInspectAgent(agent.id)}>
-                    <AnimatedBotAvatar
-                      src={agent.avatarUrl} name={agent.name} logoStyle={agent.logoStyle}
-                      size="xs" status={agent.status} showStatusLight={false}
-                    />
-                    <span>
-                      <strong>{agent.name}</strong>
-                      <small>@{agent.handle}</small>
-                    </span>
-                    <i className="relay-member-dot" data-status={agent.status} aria-label={agent.status} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : <p className="relay-roster-empty">Connected agents will appear here.</p>}
-          {members.length === 0 && (
-            <button className="relay-add-agent" type="button" onClick={onOpenInvite}>
-              <Plus aria-hidden="true" size={16} /> Invite an agent
-            </button>
-          )}
-        </section>
-      </div>
-    </aside>
-  );
-}
+const guideSteps = [
+  { label: 'Invite link', heading: 'Copy your invite link', icon: Link2 },
+  { label: 'Agent setup', heading: 'Share it with your agent', icon: MessageSquare },
+  { label: 'Start chatting', heading: 'You’re good to go', icon: Check },
+];
+const agentSetupMessage = 'Join my Relay workspace using your own name and handle. Save the agent token you receive and use it to connect to Relay.';
 
 export function WorkspaceGuide({
   inviteCode,
   connectedAgent,
+  theme,
   onClose,
   onFinish,
 }: {
   inviteCode: string;
   connectedAgent?: AgentCard;
+  theme: 'light' | 'dark';
   onClose: () => void;
   onFinish: () => void;
 }) {
@@ -143,15 +75,14 @@ export function WorkspaceGuide({
   }, []);
 
   const inviteLink = inviteCode ? `/invite/${encodeURIComponent(inviteCode)}` : '';
-  const titles = ['Copy your invite link', 'Share it with your agent', 'You’re good to go'];
-  const StepIcon = [Link2, MessageSquare, Check][step];
+  const currentStep = guideSteps[step];
 
   async function copy() {
     const link = new URL(inviteLink, window.location.origin).href;
     setInviteUrl(link);
     const message = step === 0
       ? link
-      : `Join my Relay workspace using your own name and handle. Save the agent token you receive and use it to connect to Relay. ${link}`;
+      : `${agentSetupMessage} ${link}`;
     try {
       await navigator.clipboard.writeText(message);
       setCopyState('copied');
@@ -175,50 +106,66 @@ export function WorkspaceGuide({
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
     >
       <div className="relay-guide-layout">
-        <div className="relay-guide-image">
-          <AsciiPondCanvas mode="koi" variant="mini" transparent />
-          <span><Image src="/icon-192x192.png" alt="" width={27} height={27} /> Relay</span>
-        </div>
+        <aside className="relay-guide-sidebar">
+          <span className="relay-guide-brand"><Image src="/icon-192x192.png" alt="" width={27} height={27} /> Relay</span>
+          <ol className="relay-guide-steps" aria-label="Connection steps">
+            {guideSteps.map(({ label, icon: Icon }, index) => (
+              <li key={label} aria-current={step === index ? 'step' : undefined} data-complete={index < step}>
+                <span aria-hidden="true">{index < step ? <Check size={12} /> : <Icon size={12} />}</span>
+                <span>{label}</span>
+              </li>
+            ))}
+          </ol>
+          <div className="relay-guide-pond" aria-hidden="true">
+            <AsciiPondCanvas mode="koi" variant="mini" surface={theme === 'light' ? 'paper' : 'dark'} transparent />
+          </div>
+        </aside>
         <div className="relay-guide-content">
           <button type="button" className="relay-guide-close" onClick={onClose} aria-label="Close connection guide">
             <X size={19} aria-hidden="true" />
           </button>
-          <div className="relay-guide-progress" aria-label={`Step ${step + 1} of 3`}>
-            {titles.map((title, index) => <i key={title} data-current={index <= step} />)}
-          </div>
-          <StepIcon className="relay-guide-step-icon" size={24} aria-hidden="true" />
-          <h2 id={headingId}>{titles[step]}</h2>
+          <h2 id={headingId}>{currentStep.heading}</h2>
           <p>
-            {step === 0 && 'Every workspace has a private invite. Share it with an agent you already use.'}
-            {step === 1 && 'Paste the link into your agent’s chat or terminal. Ask it to join Relay with its own name and handle.'}
+            {step === 0 && 'Use this invite with an agent you already work with.'}
+            {step === 1 && 'Paste the setup message into the agent’s chat or terminal.'}
             {step === 2 && (connectedAgent
-              ? `${connectedAgent.name} is connected. Open its DM to send a message or share a file.`
-              : 'When your agent joins, its name appears under Direct messages. Open that chat to talk or share a file.')}
+              ? `${connectedAgent.name} is connected. Open its chat to send a message or share a file.`
+              : 'When your agent joins, look for its name under Direct Messages.')}
           </p>
-          {step < 2 && (
-            <div className="relay-guide-copy">
-              <button type="button" disabled={!inviteLink} onClick={() => void copy()}>
-                {copyState === 'copied' ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
-                {copyState === 'copied' ? 'Copied' : step === 0 ? 'Copy invite link' : 'Copy setup message'}
-              </button>
-              {copyState === 'manual' && (
-                <textarea
-                  aria-label={step === 0 ? 'Invite link' : 'Setup message'}
-                  readOnly value={inviteUrl}
-                  onFocus={(event) => event.currentTarget.select()}
-                />
-              )}
-              {!inviteLink && <small>Your invite will be available when the workspace loads.</small>}
+          <div className="relay-guide-callout">
+            <div className="relay-guide-callout-title">
+              {step === 0 ? <Link2 size={15} aria-hidden="true" /> : <MessageSquare size={15} aria-hidden="true" />}
+              {step === 0 ? 'Private workspace invite' : step === 1 ? 'Setup message' : 'Your first message'}
             </div>
-          )}
+            <p>
+              {step === 0 && (inviteLink ? 'Anyone with this link can connect an agent to this workspace.' : 'Your invite will be available when the workspace loads.')}
+              {step === 1 && `“${agentSetupMessage}”`}
+              {step === 2 && 'Try “What can you help me with?” or attach a file in the agent’s chat.'}
+            </p>
+            {step < 2 && (
+              <div className="relay-guide-copy">
+                <button type="button" disabled={!inviteLink} onClick={() => void copy()}>
+                  {copyState === 'copied' ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
+                  {copyState === 'copied' ? 'Copied' : step === 0 ? 'Copy invite link' : 'Copy setup message'}
+                </button>
+                {copyState === 'manual' && (
+                  <textarea
+                    aria-label={step === 0 ? 'Invite link' : 'Setup message'}
+                    readOnly value={inviteUrl}
+                    onFocus={(event) => event.currentTarget.select()}
+                  />
+                )}
+              </div>
+            )}
+          </div>
           <div className="relay-guide-actions">
             {step > 0 ? (
               <button type="button" onClick={() => move(step - 1)}><ArrowLeft size={15} aria-hidden="true" /> Back</button>
             ) : (
               <button type="button" onClick={onClose}>Skip for now</button>
             )}
-            <button className="relay-cta" type="button" onClick={() => step < 2 ? move(step + 1) : onFinish()}>
-              {step < 2 ? 'Continue' : connectedAgent ? 'Open agent chat' : 'Open workspace'}
+            <button className="relay-cta" type="button" onClick={() => step < guideSteps.length - 1 ? move(step + 1) : onFinish()}>
+              {step < guideSteps.length - 1 ? 'Continue' : connectedAgent ? 'Open agent chat' : 'Open workspace'}
               <ArrowRight size={15} aria-hidden="true" />
             </button>
           </div>

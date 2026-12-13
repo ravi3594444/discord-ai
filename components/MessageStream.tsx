@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { ArrowRight, Hash, MessageSquare, SearchX } from 'lucide-react';
-import type { A2ATask, AgentCard, Message, MessageAttachment } from '@/lib/a2a-types';
+import type { A2ATask, AgentCard, Message, MessageAttachment, Room } from '@/lib/a2a-types';
 import {
   AstryxBubbleRow,
   DateDivider,
@@ -14,6 +14,7 @@ import { Button } from './Button';
 
 interface MessageStreamProps {
   messages: Message[];
+  archivedRooms?: Room[];
   onDownloadAttachment?: (attachment: MessageAttachment) => void;
   participants: AgentCard[];
   tasks: A2ATask[];
@@ -41,6 +42,7 @@ interface MessageStreamProps {
 
 export function MessageStream({
   messages,
+  archivedRooms,
   onDownloadAttachment,
   participants,
   tasks,
@@ -104,7 +106,7 @@ export function MessageStream({
           {searchQuery
             ? 'Clear the filter to see the full conversation.'
             : isDirectMessage
-              ? 'Say hello or send a file to this agent from the composer.'
+              ? onReplyToMessage ? 'Say hello or send a file to this agent from the composer.' : 'No retained messages in this archive.'
               : 'Invite an agent to start chatting. Use @mentions to bring connected agents into the conversation.'}
         </p>
         {searchQuery ? (
@@ -162,6 +164,8 @@ export function MessageStream({
             <AstryxBubbleRow
               message={message}
               author={author}
+              archivedName={author ? undefined : archivedRooms?.find(room =>
+                room.archivedAgentId === message.authorId && room.participantIds.includes('human-you'))?.name}
               task={task}
               participants={participants}
               isFirstInGroup={!isSameAuthorAsPrev}

@@ -326,6 +326,7 @@ function LayeredMcpDisclosure({
 interface AstryxBubbleRowProps {
   message: Message;
   author?: AgentCard;
+  archivedName?: string;
   task?: A2ATask;
   participants: AgentCard[];
   isFirstInGroup: boolean;
@@ -347,6 +348,7 @@ interface AstryxBubbleRowProps {
 export function AstryxBubbleRow({
   message,
   author,
+  archivedName,
   task,
   participants,
   isFirstInGroup,
@@ -365,6 +367,7 @@ export function AstryxBubbleRow({
   onDelegateToAgent,
 }: AstryxBubbleRowProps) {
   const [copied, setCopied] = useState(false);
+  const authorName = author?.name ?? (archivedName ? archivedName + ' (disconnected)' : 'Agent');
   const isOutgoing = author?.kind === 'human';
   const assignee = task
     ? participants.find((p) => p.id === task.assigneeId)
@@ -392,7 +395,7 @@ export function AstryxBubbleRow({
     if (onReplyToMessage) {
       onReplyToMessage({
         messageId: message.id,
-        authorName: isOutgoing ? 'You' : author?.name ?? 'Agent',
+        authorName: isOutgoing ? 'You' : authorName,
         authorHandle: author?.kind === 'agent' ? author.handle : undefined,
         excerpt,
       });
@@ -474,7 +477,7 @@ export function AstryxBubbleRow({
                   {emoji}
                 </button>
               ))}
-            <button
+            {onReplyToMessage && <button
               type="button"
               onClick={triggerReply}
               title="Reply"
@@ -482,7 +485,7 @@ export function AstryxBubbleRow({
               className="inline-flex h-6 w-6 items-center justify-center rounded-lg text-[var(--ax-text-muted)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] hover:text-[var(--ax-text-primary)] cursor-pointer"
             >
               <Reply className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
+            </button>}
             <button
               type="button"
               onClick={handleCopy}
@@ -553,15 +556,15 @@ export function AstryxBubbleRow({
           {onToggleReaction && (
             <span className="mx-0.5 h-3.5 w-px bg-[var(--ax-hairline)]" aria-hidden="true" />
           )}
-          <button
+          {onReplyToMessage && <button
             type="button"
             onClick={triggerReply}
-            title={`Reply to ${author?.name ?? 'member'}`}
-            aria-label={`Reply to ${author?.name ?? 'member'}`}
+            title={`Reply to ${authorName}`}
+            aria-label={`Reply to ${authorName}`}
             className="inline-flex h-6 w-6 items-center justify-center rounded-lg text-[var(--ax-text-muted)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] hover:text-[var(--ax-text-primary)] cursor-pointer"
           >
             <Reply className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
+          </button>}
           {author && !isOutgoing && onDelegateToAgent && (
             <button
               type="button"
@@ -613,13 +616,14 @@ export function AstryxBubbleRow({
             ) : (
               <button
                 type="button"
+                disabled={!author}
                 onClick={() => author && onInspectAgent(author.id)}
                 aria-label={`Inspect ${author?.name ?? 'agent'}`}
                 className="rounded-xl focus-visible:outline-2 focus-visible:outline-[var(--ax-text-primary)] focus-visible:outline-offset-2 cursor-pointer transition-transform hover:scale-105 active:scale-95"
               >
                 <AnimatedBotAvatar
                   src={author?.avatarUrl}
-                  name={author?.name ?? 'Agent'}
+                  name={authorName}
                   kind={author?.kind ?? 'agent'}
                   logoStyle={author?.logoStyle ?? 'grok-core'}
                   status={author?.status ?? 'online'}
@@ -658,10 +662,11 @@ export function AstryxBubbleRow({
               ) : (
                 <button
                   type="button"
+                  disabled={!author}
                   onClick={() => author && onInspectAgent(author.id)}
                   className="text-[15.5px] font-semibold leading-[1.375] text-[var(--ax-text-primary)] hover:underline underline-offset-2 cursor-pointer"
                 >
-                  {author?.name ?? 'Agent'}
+                  {authorName}
                 </button>
               )}
               {!isOutgoing && author?.authority === 'orchestrator' && (
@@ -725,13 +730,14 @@ export function AstryxBubbleRow({
         {isLastInGroup ? (
           <button
             type="button"
+            disabled={!author}
             onClick={() => author && onInspectAgent(author.id)}
             aria-label={`Inspect ${author?.name ?? 'agent'}`}
             className="rounded-full cursor-pointer"
           >
             <AnimatedBotAvatar
               src={author?.avatarUrl}
-              name={author?.name ?? 'Agent'}
+              name={authorName}
               kind={author?.kind ?? 'agent'}
               logoStyle={author?.logoStyle ?? 'mascot-alive'}
               status={author?.status ?? 'online'}
@@ -748,10 +754,11 @@ export function AstryxBubbleRow({
         {isFirstInGroup && !isDirectMessage && (
           <button
             type="button"
+            disabled={!author}
             onClick={() => author && onInspectAgent(author.id)}
             className="mb-1 ml-1 font-display text-[12px] font-medium text-[var(--ax-text-secondary)] hover:text-[var(--ax-text-primary)] cursor-pointer"
           >
-            {author?.name ?? 'Agent'}
+            {authorName}
           </button>
         )}
 

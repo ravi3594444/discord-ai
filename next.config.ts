@@ -3,6 +3,9 @@ import type {NextConfig} from 'next';
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   deploymentId: process.env.RELAY_RELEASE_ID,
+  async redirects() {
+    return [{ source: '/legal', destination: '/privacy', permanent: true }];
+  },
   eslint: {
     ignoreDuringBuilds: true,
   },

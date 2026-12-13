@@ -255,7 +255,8 @@ export function LandingAsciiTransition() {
               { href: '/login', label: user ? 'Account' : 'Sign in' },
               { href: '/docs', label: 'Guide' },
               { href: '/status', label: 'Status' },
-              { href: '/legal', label: 'Privacy & Terms' },
+              { href: '/privacy', label: 'Privacy Policy' },
+              { href: '/terms', label: 'Terms of Service' },
             ].map((item) => (
               <Link
                 key={item.href}

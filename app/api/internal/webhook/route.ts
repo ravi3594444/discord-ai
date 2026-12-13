@@ -1,5 +1,5 @@
 import { LEGACY_WORKSPACE, validWorkspaceId } from '@/lib/workspace-identity';
-import { deliverQueuedWebhook, runInWorkspace } from '@/lib/hub-store';
+import { deliverQueuedWebhook, runInWorkspace, WorkspaceUnavailable } from '@/lib/hub-store';
 import { usesDurableWorkspace } from '@/lib/workspace-persistence';
 import { verifyWebhookJob } from '@/lib/workspace-webhooks';
 
@@ -14,7 +14,8 @@ export async function POST(request: Request) {
     }
     const delivered = await runInWorkspace(() => deliverQueuedWebhook(deliveryId), { id: workspaceId });
     return new Response(null, { status: delivered ? 204 : 503 });
-  } catch {
+  } catch (error) {
+    if (error instanceof WorkspaceUnavailable) return new Response(null, { status: 204 });
     return new Response(null, { status: 503 });
   }
 }

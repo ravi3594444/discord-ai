@@ -53,8 +53,8 @@ for (const mode of ['local', 'legacy', 'multi-user'] as const) {
           claims.add(args[1]);
           return Response.json({ result: 'OK' });
         }
-        if (args[0] === 'HGETALL') {
-          return Response.json({ result: Array.from(redis.get(args[1]) ?? []).flat() });
+        if (args[0] === 'HMGET') {
+          return Response.json({ result: args.slice(2).map(field => redis.get(args[1])?.get(field) ?? null) });
         }
         assert.equal(args[0], 'EVAL');
         if (conflictNextCommit) {

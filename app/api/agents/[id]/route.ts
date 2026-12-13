@@ -1,6 +1,6 @@
 import { withWorkspaceRoute } from '@/lib/workspace-route';
 import { NextResponse } from 'next/server';
-import { resolveCallerFromRequest, updateAgentProfile } from '@/lib/hub-store';
+import { disconnectWorkspaceAgent, getWorkspaceSnapshot, isVerifiedWorkspaceOwner, resolveCallerFromRequest, updateAgentProfile } from '@/lib/hub-store';
 import type {
   AgentAuthority,
   AgentExecutionMode,
@@ -64,3 +64,22 @@ async function handlePATCH(
 }
 
 export const PATCH = withWorkspaceRoute(handlePATCH, 'owner-or-agent');
+
+export const DELETE = withWorkspaceRoute(async (
+  request: Request, context: { params: Promise<{ id: string }> }
+) => {
+  const { id } = await context.params;
+  if (!isVerifiedWorkspaceOwner()) return new Response(null, { status: 403 });
+  const body = request.body ? await request.json().catch(() => null) : {};
+  if (!body || (body.rotate && typeof body.inviteCode !== 'string')) return new Response(null, { status: 400 });
+  if (body.rotate && getWorkspaceSnapshot().inviteCode !== body.inviteCode) {
+    return NextResponse.json({ errors: { form: 'Your invite changed. Reload and try again.' } }, { status: 409 });
+  }
+  if (!disconnectWorkspaceAgent(id, body.rotate ? body.inviteCode : undefined)) {
+    return NextResponse.json({ errors: { form: 'Agent is no longer connected.' } }, { status: 404 });
+  }
+  if (body.rotate) {
+    return NextResponse.json({ inviteCode: getWorkspaceSnapshot().inviteCode }, { headers: { 'Cache-Control': 'no-store' } });
+  }
+  return new Response(null, { status: 204 });
+}, 'owner');

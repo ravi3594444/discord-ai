@@ -1,7 +1,8 @@
 import { createWorkspaceInvite, LEGACY_WORKSPACE, validWorkspaceId, workspaceForInvite, type WorkspaceScope } from './workspace-identity';
 import { enqueueWebhookJob, webhookQueueConfigured } from './workspace-webhooks';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { claimWebhookPublish, commitWorkspace, loadWorkspace, usesDurableWorkspace, WorkspaceConflict } from './workspace-persistence';
+import { encodeDelta, MESSAGE_LIMIT, TRIGGER_LIMIT } from './workspace-sync';
+import { claimWebhookPublish, commitWorkspace, loadWorkspace, usesDurableWorkspace, WorkspaceConflict, WorkspaceDeleting, type DeletionScope } from './workspace-persistence';
 import type {
   A2ATask,
   AgentCard,
@@ -67,6 +68,7 @@ export type CallerContext =
 interface HubState {
   workspaceName: string;
   inviteCode: string;
+  attachmentBucket?: string;
   participants: AgentCard[];
   rooms: Room[];
   messages: Message[];
@@ -90,10 +92,8 @@ interface HubState {
   seq: number;
 }
 
-const MAX_MESSAGES = 500;
 const MAX_TASKS = 200;
 const MAX_MEETINGS = 50;
-const MAX_TRIGGERS = 100;
 const MAX_INBOX_PER_AGENT = 100;
 const MAX_WEBHOOK_OUTBOX = 200;
 
@@ -660,6 +660,7 @@ type WorkspaceEffect = () => void | Promise<void>;
 interface WorkspaceRequest {
   hub: HubState;
   scope: WorkspaceScope;
+  version: string;
   pending: WorkspaceEffect[];
   rolledBack: WorkspaceEffect[];
 }
@@ -672,6 +673,10 @@ export function activeWorkspaceId(): string | undefined {
   return workspaceRequest.getStore()?.scope.id;
 }
 
+export function workspaceVersion(): string | undefined {
+  return workspaceRequest.getStore()?.version;
+}
+
 export function isVerifiedWorkspaceOwner(): boolean {
   return workspaceRequest.getStore()?.scope.owner === true;
 }
@@ -679,6 +684,7 @@ export function isVerifiedWorkspaceOwner(): boolean {
 function checkpoint(hub: HubState): Record<string, string> {
   const groups = {
     inviteCode: hub.inviteCode,
+    ...(hub.attachmentBucket && { attachmentBucket: hub.attachmentBucket }),
     participants: hub.participants,
     rooms: hub.rooms,
     messages: hub.messages,
@@ -698,12 +704,18 @@ function checkpoint(hub: HubState): Record<string, string> {
   return Object.fromEntries(Object.entries(groups).map(([field, value]) => [field, JSON.stringify(value)]));
 }
 
-function restoreWorkspace(fields: Record<string, string>, workspaceId: string): HubState {
+export function emptyWorkspaceFields(workspaceId: string) {
+  return checkpoint(restoreWorkspace({}, workspaceId, true));
+}
+
+function restoreWorkspace(fields: Record<string, string>, workspaceId: string, reset = false): HubState {
   const hub = createInitialState();
   const read = <T>(key: string, fallback: T): T =>
     fields[key] === undefined ? fallback : JSON.parse(fields[key]) as T;
-  if (workspaceId === LEGACY_WORKSPACE) {
-    hub.inviteCode = process.env.RELAY_INVITE_CODE!.trim();
+  hub.attachmentBucket = read<string | undefined>('attachmentBucket', undefined);
+  if (workspaceId === LEGACY_WORKSPACE && !reset) {
+    hub.inviteCode = read('inviteCode', process.env.RELAY_INVITE_CODE!.trim());
+    if (workspaceForInvite(hub.inviteCode) !== workspaceId) throw new Error('Invalid legacy invite.');
   } else {
     const now = new Date().toISOString();
     hub.inviteCode = fields.version ? read('inviteCode', '') : createWorkspaceInvite(workspaceId);
@@ -745,12 +757,16 @@ export async function runInWorkspace<T>(
   if (!usesDurableWorkspace()) return fn();
   if (!scope || !validWorkspaceId(scope.id)) throw new WorkspaceUnavailable();
   const fields = await loadWorkspace(scope.id);
+  if (fields.deleting) {
+    if (scope.owner) throw new WorkspaceDeleting(fields.deleting as DeletionScope);
+    throw new WorkspaceUnavailable();
+  }
   if (!fields.version && !scope.owner && scope.id !== LEGACY_WORKSPACE) {
     throw new WorkspaceUnavailable();
   }
   const hub = restoreWorkspace(fields, scope.id);
   const baseline = checkpoint(hub);
-  const request: WorkspaceRequest = { hub, scope, pending: [], rolledBack: [] };
+  const request: WorkspaceRequest = { hub, scope, version: fields.version ?? '1', pending: [], rolledBack: [] };
   return workspaceRequest.run(request, async () => {
     let result: T;
     let commitStarted = false;
@@ -758,11 +774,12 @@ export async function runInWorkspace<T>(
       result = await fn();
       for (const effect of request.pending) await effect();
       const entries = Object.entries(checkpoint(hub)).filter(([key]) =>
-        key !== 'inviteCode' || scope.id !== LEGACY_WORKSPACE
+        key !== 'inviteCode' || scope.id !== LEGACY_WORKSPACE || hub.inviteCode !== process.env.RELAY_INVITE_CODE?.trim()
       );
       const changes = entries.filter(([key, value]) => baseline[key] !== value);
       if (changes.length > 0 || (!fields.version && scope.owner)) {
         commitStarted = true;
+        if (fields.version) changes.push(encodeDelta(Number(fields.version) + 1, baseline, changes));
         await commitWorkspace(scope.id, fields.version ?? '0', fields.version ? changes : entries);
       }
     } catch (error) {
@@ -829,9 +846,12 @@ function nextId(prefix: string): string {
 
 function pushBoundedMessage(message: Message): void {
   const hub = getHub();
+  if (message.attachment && process.env.RELAY_ATTACHMENT_BUCKET) {
+    hub.attachmentBucket = process.env.RELAY_ATTACHMENT_BUCKET;
+  }
   hub.messages.push(message);
-  if (hub.messages.length > MAX_MESSAGES) {
-    hub.messages = hub.messages.slice(-MAX_MESSAGES);
+  if (hub.messages.length > MESSAGE_LIMIT) {
+    hub.messages = hub.messages.slice(-MESSAGE_LIMIT);
   }
 }
 
@@ -870,7 +890,7 @@ function emitTrigger(
     targetAgentIds,
     payload,
   };
-  hub.triggers = [event, ...hub.triggers].slice(0, MAX_TRIGGERS);
+  hub.triggers = [event, ...hub.triggers].slice(0, TRIGGER_LIMIT);
   for (const listener of hub.listeners) {
     try {
       listener(event);
@@ -1171,6 +1191,10 @@ export function updateWorkspaceRoom(
     return { ok: false, status: 404, errors: { roomId: 'Room not found.' } };
   }
 
+  if (room.archivedAgentId) {
+    return { ok: false, status: 403, errors: { roomId: 'This chat is read-only.' } };
+  }
+
   if (input.listenMode !== undefined) {
     if (room.kind === 'dm') {
       return {
@@ -1215,6 +1239,60 @@ export function updateWorkspaceRoom(
   return { ok: true, room };
 }
 
+export function rotateWorkspaceInvite(expected: string): string | null {
+  const hub = getHub();
+  const id = activeWorkspaceId();
+  if (!id || !isVerifiedWorkspaceOwner() || !safeEqualString(expected, hub.inviteCode)) return null;
+  hub.inviteCode = createWorkspaceInvite(id);
+  return hub.inviteCode;
+}
+
+export function disconnectWorkspaceAgent(agentId: string, rotateInvite?: string): boolean {
+  const hub = getHub();
+  const agent = hub.participants.find(p => p.kind === 'agent' && p.id === agentId);
+  if (!agent || !isVerifiedWorkspaceOwner()) return false;
+
+  if (rotateInvite !== undefined && !rotateWorkspaceInvite(rotateInvite)) return false;
+  const hash = hub.agentTokenHashes.get(agentId);
+  if (hash) hub.tokenHashToAgentId.delete(hash);
+  hub.agentTokenHashes.delete(agentId);
+  hub.agentWebhookSecrets.delete(agentId);
+  hub.agentInboxes.delete(agentId);
+  for (const [id, delivery] of hub.webhookOutbox) {
+    if (delivery.agentId === agentId) hub.webhookOutbox.delete(id);
+  }
+
+  for (const room of hub.rooms) {
+    if (!room.participantIds.includes(agentId)) continue;
+    room.participantIds = room.participantIds.filter(id => id !== agentId);
+    if (room.kind === 'dm') room.archivedAgentId = agentId;
+  }
+  hub.participants = hub.participants.filter(p => p.id !== agentId);
+  for (const participant of hub.participants) {
+    participant.controlledAgentIds = participant.controlledAgentIds.filter(id => id !== agentId);
+  }
+  const archivedRooms = new Set(hub.rooms.filter(room => room.archivedAgentId === agentId).map(room => room.id));
+  for (const task of hub.tasks) {
+    if ((task.assigneeId === agentId || archivedRooms.has(task.roomId)) &&
+        (task.status === 'submitted' || task.status === 'working')) {
+      task.status = 'failed';
+      task.artifactSummary = task.assigneeId === agentId
+        ? 'The assigned agent was disconnected.'
+        : 'The assignment’s chat was archived.';
+      task.updatedAt = new Date().toISOString();
+    }
+  }
+  for (const meeting of hub.meetings) {
+    if ((meeting.status === 'active' || meeting.status === 'paused') &&
+        (meeting.moderatorId === agentId || meeting.participantIds.includes(agentId))) {
+      finalizeMeeting(meeting, 'aborted', 'human-you', 'Meeting ended because ' + agent.name + ' disconnected.');
+    }
+  }
+  emitTrigger('agent:disconnected', 'room-general', 'human-you',
+    agent.name + ' was disconnected', { agentId });
+  return true;
+}
+
 export function joinAgentViaInvite(payload: JoinAgentPayload):
   | {
       ok: true;
@@ -1255,6 +1333,11 @@ export function joinAgentViaInvite(payload: JoinAgentPayload):
 
   const { card, introBody } = buildAgentCardFromJoin(sanitizedPayload, nowIso);
   if (usesDurableWorkspace()) delete card.inviteCode;
+  // A handle can be reused after disconnect, but its old private room, task
+  // bindings, rate-limit keys and cached responses belong to the old identity.
+  if (hub.rooms.some(room => room.id === 'dm-' + card.id) || validAgentIds.has(card.id)) {
+    card.id = nextId('agent');
+  }
   hub.participants.push(card);
 
   // Mint scoped per-agent Bearer token (only hash stored in memory)
@@ -1503,6 +1586,9 @@ export function runOrchestratorCommand(
     return { ok: false, status: 404, errors: { roomId: 'Room not found.' } };
   }
 
+  if (room.archivedAgentId) {
+    return { ok: false, status: 403, errors: { roomId: 'This chat is read-only.' } };
+  }
   // Bind orchestrator identity safely
   let orchestratorId = input.orchestratorId?.trim() || '';
   if (caller.kind === 'agent') {
@@ -1918,6 +2004,10 @@ export function postRoomMessage(
 
   if (!room) {
     return { ok: false, status: 404, errors: { roomId: 'Room not found.' } };
+  }
+
+  if (room.archivedAgentId) {
+    return { ok: false, status: 403, errors: { roomId: 'This chat is read-only.' } };
   }
 
   if (caller.kind === 'agent' && !room.participantIds.includes(author.id)) {
@@ -2387,6 +2477,9 @@ export function createTaskHandoff(
     return { ok: false, status: 404, errors: { roomId: 'Room not found.' } };
   }
 
+  if (room.archivedAgentId) {
+    return { ok: false, status: 403, errors: { roomId: 'This chat is read-only.' } };
+  }
   const assignee = hub.participants.find((p) => p.id === input.assigneeId)!;
   if (assignee.id === requester.id) {
     return {
@@ -2459,6 +2552,11 @@ export function updateTaskStatus(
   const task = hub.tasks.find((t) => t.id === taskId);
   if (!task) {
     return { ok: false, status: 404, errors: { form: 'Task not found.' } };
+  }
+
+  if (hub.rooms.some(room => room.id === task.roomId && room.archivedAgentId) ||
+      !hub.participants.some(participant => participant.id === task.assigneeId)) {
+    return { ok: false, status: 409, errors: { form: 'This assignment is archived.' } };
   }
 
   const validation = validateTaskUpdateInput(payload);
@@ -2748,6 +2846,9 @@ export function startAgentMeeting(
     return { ok: false, status: 404, errors: { roomId: 'Room not found.' } };
   }
 
+  if (room.archivedAgentId) {
+    return { ok: false, status: 403, errors: { roomId: 'This chat is read-only.' } };
+  }
   // Prevent overlapping active meetings in the same room
   const existingActive = hub.meetings.find(
     (m) => m.roomId === room.id && (m.status === 'active' || m.status === 'paused')

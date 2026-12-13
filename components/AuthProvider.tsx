@@ -10,6 +10,7 @@ import React, {
 } from 'react';
 import {
   onAuthStateChanged,
+  reload,
   signInWithPopup,
   signOut as firebaseSignOut,
   type User,
@@ -145,6 +146,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (!profileSnap.exists()) {
+      // A different device may have deleted the account while this tab held
+      // a cached token. Check that the identity still exists before creating it.
+      await reload(firebaseUser);
+      if (auth.currentUser?.uid !== uid) return;
       const batch = writeBatch(db);
       const initialProfile = {
         uid,

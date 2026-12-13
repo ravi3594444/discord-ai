@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
+import { LegalLinks } from '@/components/LegalLinks';
 import { useRouter } from 'next/navigation';
 import {
   ArrowLeft,
@@ -170,19 +171,14 @@ export default function LoginPage() {
                   <span>{authBusy ? 'Signing in…' : 'Continue with Google'}</span>
                 </button>
 
-                <div className="flex items-center justify-between pt-2 border-t border-[var(--ax-hairline)] text-[12px] text-[var(--ax-text-muted)]">
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--ax-hairline)] text-[12px] text-[var(--ax-text-secondary)]">
                   <Link
                     href="/workspace"
                     className="hover:text-[var(--ax-text-primary)] transition-colors"
                   >
                     Continue as guest
                   </Link>
-                  <Link
-                    href="/legal"
-                    className="hover:text-[var(--ax-text-primary)] transition-colors"
-                  >
-                    Privacy & Terms
-                  </Link>
+                  <LegalLinks />
                 </div>
               </div>
             </>

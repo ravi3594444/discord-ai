@@ -2,7 +2,8 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* Production Neutral Charcoal (Night) & Pure White (Day) Palette — Zero Purple, Architectural Depth */
-:root {
+:root,
+.relay-workspace[data-theme='light'] {
   --ax-rail-deep: #ededf1;
   --ax-rail: #f6f6f9;
   --ax-canvas: #ffffff;
@@ -67,7 +68,8 @@
     0 10px 30px -18px rgba(0, 0, 0, 0.18);
 }
 
-.dark {
+.dark,
+.relay-workspace[data-theme='dark'] {
   /* Three-Tier Velvety Obsidian-Charcoal Depth — Distinct Spatial Planes, Zero Purple */
   --ax-rail-deep: #0b0b0d;
   --ax-rail: #111114;

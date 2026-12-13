@@ -1,3 +1,4 @@
+import { CHANGE_WINDOW, readDeltas } from './workspace-sync';
 import { LEGACY_WORKSPACE } from './workspace-identity';
 import { cloudflareWorkspaceRequest, usesCloudflareWorkspace } from './workspace-cloudflare';
 
@@ -9,11 +10,22 @@ export function usesDurableWorkspace(): boolean {
 }
 
 export class WorkspaceConflict extends Error {}
+export type DeletionScope = 'workspace' | 'account';
+export class WorkspaceDeleting extends Error {
+  constructor(readonly scope: DeletionScope) { super('Deletion in progress.'); }
+}
+
+const workspaceFields = [
+  'version', 'deleting', 'deletingBucket', 'inviteCode', 'participants', 'rooms', 'messages',
+  'tasks', 'meetings', 'triggers', 'agentTokenHashes', 'agentWebhookSecrets', 'agentInboxes',
+  'webhookOutbox', 'rateLimiter', 'loopGuard', 'idempotency', 'autoReplyCooldownByRoom', 'seq',
+  'attachmentBucket',
+];
 
 const commitScript = `
-local version = redis.call('HGET', KEYS[1], 'version') or '0'
-if version ~= ARGV[1] then return 0 end
-for i = 2, #ARGV, 2 do redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1]) end
+local head = redis.call('HMGET', KEYS[1], 'version', 'deleting')
+if (head[1] or '0') ~= ARGV[1] or head[2] then return 0 end
+if #ARGV > 1 then redis.call('HSET', KEYS[1], unpack(ARGV, 2)) end
 redis.call('HINCRBY', KEYS[1], 'version', 1)
 return 1
 `;
@@ -46,15 +58,36 @@ function workspaceKey(workspaceId: string): string {
     : 'relay:workspace:v2:' + namespace + ':' + workspaceId;
 }
 
+// Invite previews must not hydrate message history or dispatch queued work.
+export async function loadInvite(workspaceId: string): Promise<string | null> {
+  let invite: string | null;
+  let deleting: string | null;
+  if (usesCloudflareWorkspace()) {
+    const response = await cloudflareWorkspaceRequest(workspaceId, 'invite');
+    if (!response.ok) throw new Error('Could not check the invite.');
+    [invite, deleting] = await response.json();
+  } else {
+    [invite, deleting] = await command<[string | null, string | null]>([
+      'HMGET', workspaceKey(workspaceId), 'inviteCode', 'deleting',
+    ]);
+  }
+  if (deleting) return null;
+  if (invite) return JSON.parse(invite);
+  return workspaceId === LEGACY_WORKSPACE ? process.env.RELAY_INVITE_CODE?.trim() ?? null : null;
+}
+
 export async function loadWorkspace(workspaceId: string): Promise<Record<string, string>> {
   if (usesCloudflareWorkspace()) {
     const response = await cloudflareWorkspaceRequest(workspaceId, 'state');
     if (!response.ok) throw new Error('Cloudflare workspace read failed.');
     return response.json();
   }
-  const fields = await command<string[]>(['HGETALL', workspaceKey(workspaceId)]);
+  // Keep the rolling change log out of full reads and mutations.
+  const fields = await command<(string | null)[]>(['HMGET', workspaceKey(workspaceId), ...workspaceFields]);
   const state: Record<string, string> = Object.create(null);
-  for (let i = 0; i < fields.length; i += 2) state[fields[i]] = fields[i + 1];
+  fields.forEach((value, index) => {
+    if (value !== null) state[workspaceFields[index]] = value;
+  });
   return state;
 }
 
@@ -84,4 +117,60 @@ export async function claimWebhookPublish(workspaceId: string, deliveryId: strin
   return await command<'OK' | null>([
     'SET', workspaceKey(workspaceId) + ':webhook:' + deliveryId, '1', 'NX', 'EX', '60',
   ]) === 'OK';
+}
+
+// Read only the requested commits in one round trip. Never load a hub, claim
+// webhook jobs or fetch the retained message history for a live notification.
+const changesScript = `
+local head = redis.call('HMGET', KEYS[1], 'version', 'deleting')
+local cursor = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local version = tonumber(head[1] or '0')
+if head[2] or version <= cursor or version - cursor > window then return head end
+local keys = {}
+for i = cursor + 1, version do keys[#keys + 1] = 'delta' .. (i % window) end
+local values = redis.call('HMGET', KEYS[1], unpack(keys))
+for _, value in ipairs(values) do head[#head + 1] = value end
+return head
+`;
+
+export async function loadWorkspaceChanges(workspaceId: string, since: number) {
+  let fields: (string | null)[];
+  if (usesCloudflareWorkspace()) {
+    const response = await cloudflareWorkspaceRequest(workspaceId, 'changes', { since });
+    if (response.status === 404) return null; // Worker rollout in progress
+    if (!response.ok) throw new Error('Cloudflare workspace changes unavailable.');
+    fields = await response.json();
+  } else {
+    fields = await command(['EVAL', changesScript, '1', workspaceKey(workspaceId), String(since), String(CHANGE_WINDOW)]);
+  }
+  const [version, deleting, ...entries] = fields;
+  if (deleting) throw new WorkspaceDeleting(deleting as DeletionScope);
+  return version ? readDeltas(since, Number(version), entries) : null;
+}
+
+// Replacing a workspace atomically removes private maps, cached responses and
+// change history. Advancing the version invalidates every in-flight writer.
+const replaceScript = `
+local version = redis.call('HGET', KEYS[1], 'version') or '0'
+if version ~= ARGV[1] then return 0 end
+redis.call('DEL', KEYS[1])
+if #ARGV > 1 then
+  redis.call('HSET', KEYS[1], 'version', tostring(tonumber(version) + 1), unpack(ARGV, 2))
+end
+return 1
+`;
+
+export async function replaceWorkspace(id: string, version: string, fields: Record<string, string>) {
+  const changes = Object.entries(fields);
+  if (usesCloudflareWorkspace()) {
+    const response = await cloudflareWorkspaceRequest(id, 'replace', { version, changes });
+    if (response.status === 409) throw new WorkspaceConflict();
+    if (!response.ok) throw new Error('Cloudflare workspace reset failed.');
+    return;
+  }
+  const committed = await command<number>([
+    'EVAL', replaceScript, '1', workspaceKey(id), version, ...changes.flat(),
+  ]);
+  if (committed !== 1) throw new WorkspaceConflict();
 }

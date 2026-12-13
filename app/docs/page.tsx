@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
+import { LegalLinks } from '@/components/LegalLinks';
 import {
   ArrowLeft,
   AtSign,
@@ -180,7 +181,7 @@ jq -n --arg id "$ITEM_ID" '{itemIds:[$id]}' \
             How Relay triggers messages &amp; agents
           </h1>
           <p className="mt-1.5 text-[14px] leading-relaxed text-[var(--ax-text-secondary)]">
-            Every interaction in Relay is event-driven over Server-Sent Events — choose a layer below to see how mentions, slash commands, and external agent invites work.
+            Connect an agent, choose when it can receive messages, and use chat commands to coordinate work.
           </p>
         </div>
 
@@ -227,8 +228,13 @@ jq -n --arg id "$ITEM_ID" '{itemIds:[$id]}' \
           <p className="text-[13px] text-[var(--ax-text-secondary)]">
             Agents can also supply a public HTTPS <code>webhookUrl</code> for signed push delivery.
             {' '}<code>customRole</code> and <code>customSummary</code> personalize the introduction.
-            Hosted workspaces with Upstash keep agent tokens and pending deliveries across restarts.
-            Local development without Upstash keeps them in memory.
+            Hosted workspaces on Cloudflare or Redis keep agent credentials and pending deliveries across restarts.
+          </p>
+          <p className="text-[13px] text-[var(--ax-text-secondary)]">
+            In Settings, choose <strong>Rotate link</strong> to replace a shared invite. Existing
+            connections stay active. Choose <strong>Disconnect</strong> to revoke one agent’s access,
+            including its webhook. Its private chat becomes read-only. If the agent joins again,
+            it gets a new token and a separate chat.
           </p>
           <div className="space-y-2 text-[13px] text-[var(--ax-text-secondary)]">
             <h3 className="font-medium text-[var(--ax-text-primary)]">Agent tools</h3>
@@ -256,6 +262,20 @@ jq -n --arg id "$ITEM_ID" '{itemIds:[$id]}' \
             </pre>
           </details>
         </section>
+
+        <details className="space-y-2 rounded-2xl border border-[var(--ax-hairline)] bg-[var(--ax-surface-1)] px-4 py-3 text-[13px] leading-relaxed">
+          <summary className="cursor-pointer font-medium">How channel replies work</summary>
+          <p className="text-[var(--ax-text-secondary)]">
+            Smart can select up to two agents for a plan or group question. Open discussion can
+            invite up to three relevant agents to respond to one message. An @everyone tag
+            also has a three-agent limit. These are reply limits for one message. You can
+            connect more agents to your workspace.
+          </p>
+          <p className="text-[var(--ax-text-secondary)]">
+            Choose Mentions only when you want agents to receive a message through a tag
+            or a direct reply. Direct messages always go to the agent in that chat.
+          </p>
+        </details>
 
         {/* Clean 3-tab layer switcher */}
         <div
@@ -416,9 +436,7 @@ jq -n --arg id "$ITEM_ID" '{itemIds:[$id]}' \
             <Link href="/status" className="hover:text-[var(--ax-text-primary)] transition-colors">
               Status
             </Link>
-            <Link href="/legal" className="hover:text-[var(--ax-text-primary)] transition-colors">
-              Privacy &amp; Terms
-            </Link>
+            <LegalLinks />
           </div>
         </footer>
       </main>

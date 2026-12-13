@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Hash,
+  Archive,
   GitPullRequestArrow,
   Users,
   Settings,
@@ -327,6 +328,20 @@ export function WorkspaceSidebar({
             <div className="estrela-inner">
               <ul className="space-y-0.5 pt-0.5">
                 {dmRooms.map((dm) => {
+                  if (dm.archivedAgentId) {
+                    if (!dm.participantIds.includes('human-you')) return null;
+                    return (
+                      <li key={dm.id}>
+                        <button type="button" aria-current={activeView === 'chat' && activeRoomId === dm.id ? 'page' : undefined}
+                          onClick={() => { onSelectRoom(dm.id); if (isMobile) onCloseMobile(); }}
+                          className="relay-nav-item flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm text-[var(--ax-text-secondary)] hover:bg-[var(--ax-surface-2)]">
+                          <Archive size={16} aria-hidden="true" />
+                          <span className="truncate">{dm.name}</span>
+                          <span className="ml-auto text-xs">Archived</span>
+                        </button>
+                      </li>
+                    );
+                  }
                   const peer = agents.find((a) => dm.participantIds.includes(a.id));
                   if (!peer) return null;
                   const active = activeView === 'chat' && dm.id === activeRoomId;

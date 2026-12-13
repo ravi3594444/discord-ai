@@ -30,13 +30,10 @@ export function ReleaseNotice({ release }: { release: string | null }) {
       }
     }
 
-    const interval = window.setInterval(() => void check(), 120000);
     document.addEventListener('visibilitychange', check);
     window.addEventListener('online', check);
-    void check();
     return () => {
       controller.abort();
-      window.clearInterval(interval);
       document.removeEventListener('visibilitychange', check);
       window.removeEventListener('online', check);
     };

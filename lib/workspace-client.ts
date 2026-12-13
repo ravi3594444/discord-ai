@@ -8,7 +8,7 @@ export type WorkspaceRead = {
   incoming?: Message[];
 };
 
-// A first load can involve a 5s identity lookup, an 8s read and an 8s
+// A cold start may need a signing key download, an 8s read and an 8s
 // conditional create. Give each HTTP request its own budget, including a
 // snapshot requested after an incremental sync gap.
 export function workspaceRequestSignal(session: AbortSignal) {
@@ -53,4 +53,17 @@ export async function readWorkspace(
     version: Number(response.headers.get('X-Relay-Version')) || 0,
     etag: response.headers.get('etag'),
   };
+}
+
+// A lost acknowledgement can follow a durable write. Always retry the same
+// idempotency key, and stay within the server's five-minute deduplication window.
+export async function sendWithReplay(send: () => Promise<Response>, resume: () => Promise<boolean>) {
+  const started = Date.now();
+  try {
+    const response = await send();
+    if (response.status !== 409) return response;
+  } catch (error) {
+    if (!(error instanceof TypeError) || !await resume() || Date.now() - started >= 4 * 60_000) throw error;
+  }
+  return send();
 }

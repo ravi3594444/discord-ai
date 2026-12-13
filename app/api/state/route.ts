@@ -17,4 +17,4 @@ export const GET = withWorkspaceRoute(async (request: Request) => {
     return new Response(null, { status: 304, headers });
   }
   return new Response(json, { headers: { ...headers, 'Content-Type': 'application/json' } });
-}, 'owner', 'cached-read');
+}, 'owner');

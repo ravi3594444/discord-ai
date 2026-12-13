@@ -1,52 +1,49 @@
-import { createHash } from 'node:crypto';
+import { createRemoteJWKSet, decodeProtectedHeader, errors, jwtVerify } from 'jose';
 import firebase from '../firebase-applet-config.json';
 
-// A warm server may reuse a successful accounts:lookup for the *same* token.
-// Never keep the raw bearer token, extend a hit, or trust a browser-supplied UID.
-const verified = new Map<string, { uid: string; until: number }>();
-const checkInterval = 60_000;
-const maxChecks = 1024;
-
-function fingerprint(token: string) {
-  return createHash('sha256').update(token).digest('hex');
-}
-
-export function recentlyVerifiedUser(token: string | null): string | null {
-  if (!token) return null;
-  const key = fingerprint(token);
-  const entry = verified.get(key);
-  if (!entry) return null;
-  if (entry.until > Date.now()) return entry.uid;
-  verified.delete(key);
-  return null;
-}
-
-function rememberVerifiedToken(token: string, uid: string) {
-  // This runs only after Firebase authenticates the complete token. Its claims
-  // can shorten or prevent caching, never grant access.
-  try {
-    const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
-    const now = Date.now();
-    if (claims.sub !== uid || claims.aud !== firebase.projectId ||
-        !Number.isSafeInteger(claims.exp) || claims.exp * 1000 <= now) return;
-    const key = fingerprint(token);
-    verified.delete(key);
-    if (verified.size >= maxChecks) verified.delete(verified.keys().next().value!);
-    verified.set(key, { uid, until: Math.min(claims.exp * 1000, now + checkInterval) });
-  } catch {
-    // A token without a usable expiry needs a live check on the next request.
-  }
-}
-
-function clearVerifiedUser(uid: string) {
-  for (const [key, entry] of verified) {
-    if (entry.uid === uid) verified.delete(key);
-  }
-}
+// Only public keys are cached. jose coalesces simultaneous cold starts and
+// limits refreshes for unknown key IDs. Every request verifies its own JWT.
+const keys = createRemoteJWKSet(
+  new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'),
+  { cacheMaxAge: 3600_000, cooldownDuration: 30_000, timeoutDuration: 5000 },
+);
 
 export async function verifyFirebaseUser(token: string | null): Promise<string | null> {
-  if (!token) return null;
-  verified.delete(fingerprint(token));
+  if (!token || token.length > 16384) return null;
+  try {
+    const { kid, alg } = decodeProtectedHeader(token);
+    if (!kid || typeof kid !== 'string' || alg !== 'RS256') return null;
+  } catch {
+    return null;
+  }
+  try {
+    const { payload } = await jwtVerify(token, keys, {
+      algorithms: ['RS256'],
+      issuer: 'https://securetoken.google.com/' + firebase.projectId,
+      audience: firebase.projectId,
+      requiredClaims: ['sub', 'iat', 'exp', 'auth_time'],
+    });
+    const now = Math.floor(Date.now() / 1000);
+    const { sub, iat, exp, auth_time: signedIn } = payload;
+    if (typeof sub !== 'string' || !sub.length || sub.length > 128 ||
+        payload.aud !== firebase.projectId || payload.email_verified !== true ||
+        (payload.user_id !== undefined && payload.user_id !== sub) ||
+        !Number.isSafeInteger(iat) || iat! > now + 30 ||
+        !Number.isSafeInteger(exp) || exp! <= iat! ||
+        typeof signedIn !== 'number' || !Number.isSafeInteger(signedIn) || signedIn > iat! + 30 || signedIn < 0) return null;
+    return sub;
+  } catch (error) {
+    if (error instanceof errors.JWTInvalid || error instanceof errors.JWTClaimValidationFailed ||
+        error instanceof errors.JWTExpired || error instanceof errors.JWSInvalid ||
+        error instanceof errors.JWSSignatureVerificationFailed || error instanceof errors.JWKSNoMatchingKey ||
+        error instanceof errors.JOSEAlgNotAllowed || error instanceof errors.JOSENotSupported) return null;
+    // A failed key download is a temporary service failure, not a sign-out.
+    throw error;
+  }
+}
+
+// Called only for sensitive owner actions after local signature verification.
+export async function confirmFirebaseUser(token: string, uid: string): Promise<boolean> {
   const response = await fetch(
     `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebase.apiKey)}`,
     {
@@ -58,12 +55,10 @@ export async function verifyFirebaseUser(token: string | null): Promise<string |
     }
   );
   if (response.status >= 500 || response.status === 429) throw new Error('Firebase lookup unavailable.');
-  if (!response.ok) return null;
-  const { users } = await response.json();
-  const user = users?.[0];
-  if (user?.emailVerified !== true || user.disabled || typeof user.localId !== 'string' || !user.localId) return null;
-  rememberVerifiedToken(token, user.localId);
-  return user.localId;
+  if (!response.ok) return false;
+  const user = (await response.json()).users?.[0];
+  return user?.emailVerified === true && !user.disabled && user.localId === uid &&
+    (!user.validSince || JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).auth_time >= Number(user.validSince));
 }
 
 // Only inspect the exact ID token already authenticated by accounts:lookup.
@@ -99,5 +94,4 @@ export async function deleteFirebaseAccount(token: string, uid: string) {
     }
   );
   if (!identity.ok) throw new Error('Could not delete Relay sign-in.');
-  clearVerifiedUser(uid);
 }

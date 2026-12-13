@@ -14,4 +14,4 @@ export const GET = withHostedOwner(async (request, { id }) => {
   if (!changes) return new Response(null, { status: 409, headers });
   if (!changes.length) return new Response(null, { status: 204, headers });
   return Response.json(changes, { headers });
-}, 'cached-read');
+});

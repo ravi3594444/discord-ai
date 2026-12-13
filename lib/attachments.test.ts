@@ -1,3 +1,4 @@
+import { keyResponse, testToken } from '../tests/firebase-fixture';
 import { createHash, createHmac } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test, { mock } from 'node:test';
@@ -45,6 +46,7 @@ for (const mode of ['local', 'legacy', 'multi-user'] as const) {
     let storageWrites = 0;
     const remote = mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
+      if (url.hostname === 'www.googleapis.com') return keyResponse();
       if (url.hostname === 'redis.example.test') {
         const args = JSON.parse(String(init?.body)) as string[];
         assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer test-redis-token');
@@ -78,17 +80,6 @@ for (const mode of ['local', 'legacy', 'multi-user'] as const) {
         assert.ok(new Headers(init?.headers).has('x-relay-signature'));
         return new Response(null, { status: deliveries === 1 ? 503 : 204 });
       }
-      if (url.hostname === 'identitytoolkit.googleapis.com') {
-        const data = JSON.parse(String(init?.body));
-        const uid = data.idToken === 'test-owner-token'
-          ? 'test-owner' : data.idToken === 'other-owner-token' ? 'other-owner' : null;
-        if (data.idToken === 'unverified-token') {
-          return Response.json({ users: [{ localId: 'test-owner', emailVerified: false }] });
-        }
-        return uid
-          ? Response.json({ users: [{ localId: uid, emailVerified: true }] })
-          : new Response(null, { status: 401 });
-      }
       assert.equal(url.hostname, 'storage.googleapis.com');
       if (init?.method === 'POST') {
         const name = url.searchParams.get('name');
@@ -112,8 +103,8 @@ for (const mode of ['local', 'legacy', 'multi-user'] as const) {
       resetHubForTests();
     });
 
-    const ownerHeaders = { 'x-firebase-id-token': 'test-owner-token' };
-    const otherHeaders = { 'x-firebase-id-token': 'other-owner-token' };
+    const ownerHeaders = { 'x-firebase-id-token': testToken('test-owner') };
+    const otherHeaders = { 'x-firebase-id-token': testToken('other-owner') };
     const stateRequest = (headers: HeadersInit) =>
       state(new Request('http://relay.test/api/state', { headers }));
     const scope = { id: workspaceForUser('test-owner') };
@@ -122,7 +113,7 @@ for (const mode of ['local', 'legacy', 'multi-user'] as const) {
       : getWorkspaceSnapshot().inviteCode;
     assert.ok(inviteCode);
     if (mode === 'multi-user') {
-      assert.equal((await stateRequest({ 'x-firebase-id-token': 'unverified-token' })).status, 401);
+      assert.equal((await stateRequest({ 'x-firebase-id-token': testToken('test-owner', { email_verified: false }) })).status, 401);
       const fresh = await (await stateRequest(ownerHeaders)).json();
       assert.deepEqual(fresh.participants.map((entry: AgentCard) => entry.kind), ['human']);
       assert.deepEqual(fresh.rooms.map((entry: Room) => entry.slug), ['general']);
@@ -177,17 +168,17 @@ for (const mode of ['local', 'legacy', 'multi-user'] as const) {
     };
 
     assert.equal((await upload(recipient.dmRoom.id)).status, durable ? 401 : 403);
-    assert.equal((await upload('room-general', 'test-owner-token')).status, 403);
-    assert.equal((await upload(recipient.dmRoom.id, 'test-owner-token', 'text/html')).status, 400);
+    assert.equal((await upload('room-general', testToken('test-owner'))).status, 403);
+    assert.equal((await upload(recipient.dmRoom.id, testToken('test-owner'), 'text/html')).status, 400);
     assert.equal(storage.size, 0);
 
     if (durable) {
       conflictNextCommit = true;
-      assert.equal((await upload(recipient.dmRoom.id, 'test-owner-token')).status, 409);
+      assert.equal((await upload(recipient.dmRoom.id, testToken('test-owner'))).status, 409);
       assert.equal(storage.size, 0);
     }
 
-    const response = await upload(recipient.dmRoom.id, 'test-owner-token');
+    const response = await upload(recipient.dmRoom.id, testToken('test-owner'));
     const result = await response.json();
     assert.equal(response.status, 201, JSON.stringify(result));
     assert.equal(result.message.attachment.name, 'brief.pdf');
@@ -237,7 +228,7 @@ for (const mode of ['local', 'legacy', 'multi-user'] as const) {
     assert.equal(file.status, 200);
     assert.match(file.headers.get('content-disposition') ?? '', /brief\.pdf/);
     assert.equal(await file.text(), '%PDF-1.7');
-    assert.equal((await upload(recipient.dmRoom.id, 'test-owner-token', 'image/png', '')).status, 201);
+    assert.equal((await upload(recipient.dmRoom.id, testToken('test-owner'), 'image/png', '')).status, 201);
     if (mode === 'multi-user') {
       const otherResponse = await stateRequest(otherHeaders);
       assert.equal(otherResponse.status, 200);

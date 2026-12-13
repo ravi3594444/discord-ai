@@ -63,7 +63,15 @@ async function handlePATCH(
   }
 }
 
-export const PATCH = withWorkspaceRoute(handlePATCH, 'owner-or-agent');
+const editProfile = withWorkspaceRoute(handlePATCH, 'owner-or-agent');
+const editAccess = withWorkspaceRoute(handlePATCH, 'owner-or-agent', 'sensitive');
+
+export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
+  const changes = await request.clone().json().catch(() => null);
+  const privileged = changes && typeof changes === 'object' &&
+    ['authority', 'controlledAgentIds', 'executionMode', 'webhookUrl'].some(key => key in changes);
+  return (privileged ? editAccess : editProfile)(request, context);
+}
 
 export const DELETE = withWorkspaceRoute(async (
   request: Request, context: { params: Promise<{ id: string }> }
@@ -82,4 +90,4 @@ export const DELETE = withWorkspaceRoute(async (
     return NextResponse.json({ inviteCode: getWorkspaceSnapshot().inviteCode }, { headers: { 'Cache-Control': 'no-store' } });
   }
   return new Response(null, { status: 204 });
-}, 'owner');
+}, 'owner', 'sensitive');

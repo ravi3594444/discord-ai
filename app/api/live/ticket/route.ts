@@ -1,7 +1,8 @@
 import { extractBearerToken, hashSecret } from '@/lib/a2a-security';
 import { activeWorkspaceId, resolveCallerFromRequest } from '@/lib/hub-store';
 import { createWorkspaceLiveConnection, usesCloudflareWorkspace } from '@/lib/workspace-cloudflare';
-import { withWorkspaceRoute } from '@/lib/workspace-route';
+import { decodeJwt } from 'jose';
+import { withHostedOwner, withWorkspaceRoute } from '@/lib/workspace-route';
 
 function browserOrigin(request: Request) {
   const origin = new URL(request.url);
@@ -18,18 +19,25 @@ function browserOrigin(request: Request) {
   return origin.origin;
 }
 
-const connection = withWorkspaceRoute(async (request: Request) => {
+// A reconnect only needs a locally verified identity and a signed ticket.
+// The Durable Object checks the workspace and replays changes atomically.
+const browser = withHostedOwner(async (request, { id, token }) => {
+  const principal = { origin: browserOrigin(request), authExpiresAt: decodeJwt(token).exp! * 1000 };
+  return Response.json(await createWorkspaceLiveConnection(id, principal), { headers: { 'Cache-Control': 'no-store' } });
+});
+
+const agent = withWorkspaceRoute(async (request: Request) => {
   const id = activeWorkspaceId();
   const auth = resolveCallerFromRequest(request);
-  if (!id || !auth.ok) return new Response(null, { status: 401 });
-  const principal = auth.caller.kind === 'agent'
-    ? { agentId: auth.caller.agent.id, tokenHash: hashSecret(extractBearerToken(request.headers.get('Authorization'))!) }
-    : { origin: browserOrigin(request) };
+  if (!id || !auth.ok || auth.caller.kind !== 'agent') return new Response(null, { status: 401 });
+  const principal = {
+    agentId: auth.caller.agent.id, tokenHash: hashSecret(extractBearerToken(request.headers.get('Authorization'))!),
+  };
   return Response.json(await createWorkspaceLiveConnection(id, principal), { headers: { 'Cache-Control': 'no-store' } });
-}, 'owner-or-agent', 'cached-read');
+});
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
 export const GET = (request: Request) => usesCloudflareWorkspace()
-  ? connection(request)
+  ? (request.headers.has('authorization') ? agent(request) : browser(request))
   : new Response(null, { status: 404 });

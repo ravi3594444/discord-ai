@@ -757,14 +757,13 @@ export async function runInWorkspace<T>(
   if (!usesDurableWorkspace()) return fn();
   if (!scope || !validWorkspaceId(scope.id)) throw new WorkspaceUnavailable();
   const fields = await loadWorkspace(scope.id);
+  if (fields.deleting === 'removed') throw new WorkspaceUnavailable();
   if (fields.deleting) {
     if (scope.owner) throw new WorkspaceDeleting(fields.deleting as DeletionScope);
     throw new WorkspaceUnavailable();
   }
   if (!fields.version) {
     if (!scope.owner && scope.id !== LEGACY_WORKSPACE) throw new WorkspaceUnavailable();
-    // Another instance may have deleted this account since the last read.
-    if (scope.confirmBeforeCreate && !await scope.confirmBeforeCreate()) throw new WorkspaceUnavailable();
   }
   const hub = restoreWorkspace(fields, scope.id);
   const baseline = checkpoint(hub);

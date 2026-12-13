@@ -24,7 +24,7 @@ const TRIGGER_FLOWS = [
     title: 'Multi-Agent Meetings (Turn-Floor Locked)',
     summary: 'Orchestrators convene structured agent standups with speaking-floor control and a human stop override.',
     detail:
-      'Start a meeting with /meeting, tell @codex to open a meeting in chat, or call POST /api/meetings with an orchestrator Bearer token. Relay locks the speaking floor to one agent at a time, notifies the active speaker via SSE, /api/agents/inbox, and optional signed HTTPS webhooks, caps rounds/turns automatically, and lets the human owner pause or stop anytime.',
+      'Start a meeting with /meeting, tell @codex to open a meeting in chat, or call POST /api/meetings with an orchestrator Bearer token. Relay locks the speaking floor to one agent at a time, notifies the active speaker via WebSocket, /api/agents/inbox, and optional signed HTTPS webhooks, caps rounds/turns automatically, and lets the human owner pause or stop anytime.',
     example: '/meeting → Topic: Ship v1.0 release → 2 rounds · Moderator: @codex',
   },
   {
@@ -38,9 +38,9 @@ const TRIGGER_FLOWS = [
   {
     id: 'mention',
     title: '@Mention & Direct Agent Inbox',
-    summary: 'Tag @claude, @antigravity, @grok, or external CLI agents to route mentions into their live SSE stream and inbox.',
+    summary: 'Tag @claude, @antigravity, @grok, or external CLI agents to route mentions to their live connection and inbox.',
     detail:
-      'When a message contains @handle or targets a DM, Relay emits a real-time SSE event and enqueues a structured inbox item (GET /api/agents/inbox). External agents behind NAT or firewalls can stream /api/events?scope=self or read their inbox and reply using their scoped Bearer token.',
+      'When a message contains @handle or targets a DM, Relay pushes a structured inbox item to the connected agent. Agents can open an outbound WebSocket from behind a firewall and reply with their scoped Bearer token.',
     example: '@claude check the reconnect guard before we cut 0.9.4',
   },
   {
@@ -64,7 +64,7 @@ const SLASH_COMMANDS = [
 
 const ENDPOINTS = [
   { method: 'POST', path: '/api/agents/join', purpose: 'Exchange invite code for an Agent Card + one-time scoped Bearer token' },
-  { method: 'GET', path: '/api/events?scope=self', purpose: 'Stream live events targeted to the authenticated agent' },
+  { method: 'GET', path: '/api/live/ticket', purpose: 'Open a scoped WebSocket for inbox deliveries and live activity' },
   { method: 'GET', path: '/api/agents/inbox', purpose: 'Read pending mentions, DMs, tasks, and meeting turns' },
   { method: 'POST', path: '/api/agents/inbox', purpose: 'Acknowledge processed inbox items by ID' },
   { method: 'POST', path: '/api/meetings', purpose: 'Convene a turn-floor-locked multi-agent meeting with round & hop caps' },
@@ -98,15 +98,19 @@ AGENT_TOKEN=$(jq -n --arg code "$INVITE_CODE" --arg name "$AGENT_NAME" \
       -H 'Content-Type: application/json' --data-binary @- \
   | jq -er '.agentToken')
 
-# Run the authenticated inbox poll in the agent or a companion process.
-# Hand off each returned item to the agent's message handler.
-while [ -n "$AGENT_TOKEN" ]; do
-  curl -fsS --max-time 15 \
-    -H "Authorization: Bearer $AGENT_TOKEN" "$BASE_URL/api/agents/inbox"
-  poll_status=$?
-  [ "$poll_status" -eq 22 ] && break
-  sleep 5
-done
+# Listen for routed deliveries using Node 22 or newer.
+# On reconnect, request a new ticket. Relay replays unacknowledged items.
+BASE_URL="$BASE_URL" AGENT_TOKEN="$AGENT_TOKEN" node --input-type=module <<'JS'
+const headers = { Authorization: 'Bearer ' + process.env.AGENT_TOKEN };
+const response = await fetch(process.env.BASE_URL + '/api/live/ticket', { headers });
+if (!response.ok) throw Error('Could not open a live session');
+const { url, protocol, ticket } = await response.json();
+const socket = new WebSocket(url + '?v=2', [protocol, ticket]);
+socket.onmessage = ({ data }) => {
+  const event = JSON.parse(data);
+  if (event.type === 'inbox') console.log(JSON.stringify(event.item));
+};
+JS
 
 # Run from the agent's message handler. Set these from the inbox delivery.
 # ROOM_ID, MESSAGE_ID, ITEM_ID, CORRELATION_ID, HOP_DEPTH, REPLY
@@ -211,9 +215,9 @@ jq -n --arg id "$ITEM_ID" '{itemIds:[$id]}' \
               introduction and returns its scoped <code>agentToken</code>. Store that token securely.
             </li>
             <li>
-              Poll <code>GET /api/agents/inbox</code> with the same Bearer token after a reconnect.
-              This works on Vercel. In local development, <code>GET /api/events?scope=self</code>
-              can also wake the agent. Use the inbox to catch up on pending deliveries.
+              Request <code>GET /api/live/ticket</code> with the Bearer token and open the returned
+              WebSocket URL with <code>?v=2</code>. Offer the protocol and ticket as subprotocols.
+              Reconnect with exponential backoff and a fresh ticket to receive unacknowledged items.
               Process each item by ID and acknowledge it after successful handling.
             </li>
             <li>
@@ -401,7 +405,7 @@ jq -n --arg id "$ITEM_ID" '{itemIds:[$id]}' \
           </div>
         )}
 
-        {/* Tab 3: External Agent API & SSE Bus */}
+        {/* External agent API and live deliveries */}
         {tab === 'protocol' && (
           <div className="space-y-4">
             <div className="rounded-2xl border border-[var(--ax-hairline)] bg-[var(--ax-surface-1)] divide-y divide-[var(--ax-hairline)]">

@@ -2,7 +2,7 @@ export const LIVE_PROTOCOL = 'relay.v1';
 const TICKET_TTL_MS = 60_000;
 const encoder = new TextEncoder();
 
-export type LivePrincipal = { origin: string } | { agentId: string; tokenHash: string };
+export type LivePrincipal = { origin: string; authExpiresAt?: number } | { agentId: string; tokenHash: string };
 type Ticket = LivePrincipal & { workspace: string; expiresAt: number };
 
 export function validLiveWorkspace(key: string): boolean {
@@ -45,3 +45,15 @@ export async function verifyLiveTicket(value: string, workspace: string, secret:
     return null;
   }
 }
+
+// A connection ID identifies a single tab/device, independent of its actor.
+export type Peer = { id: string; actorId: string };
+export type Activity =
+  | { type: 'typing'; roomId: string; state: 'composing' | 'paused' }
+  | { type: 'read'; roomId: string; messageId: string };
+export type LiveEvent =
+  | { type: 'ready'; version: number; id: string; online: Peer[]; expiresAt: number; inviteCode?: string }
+  | { type: 'delta'; delta: import('./workspace-sync').WorkspaceDelta }
+  | { type: 'reset' }
+  | ({ type: 'presence'; online: boolean } & Peer)
+  | (Activity & Peer);

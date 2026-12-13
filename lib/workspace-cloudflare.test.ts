@@ -1,49 +1,36 @@
+import { keyResponse, testToken } from '../tests/firebase-fixture';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { mock } from 'node:test';
 import { GET as state } from '../app/api/state/route';
 import { GET as changes } from '../app/api/state/changes/route';
 import { POST as join } from '../app/api/agents/join/route';
-import firebase from '../firebase-applet-config.json';
 import type { WorkspaceSnapshot } from './a2a-types';
-import { recentlyVerifiedUser, verifyFirebaseUser } from './firebase-server-auth';
+import { verifyFirebaseUser } from './firebase-server-auth';
 import { readWorkspace } from './workspace-client';
 import { workspaceErrorNotice } from './workspace-errors';
 import { createWorkspaceInvite, workspaceForUser } from './workspace-identity';
 import { createWorkspaceLiveConnection } from './workspace-cloudflare';
 
-test('only an exact verified token is reusable, for at most a minute and never past expiry', async t => {
+test('routine requests check signatures and Firebase claims locally, including concurrent reads', async t => {
   const uid = randomUUID();
-  let now = Math.floor(Date.now() / 1000) * 1000;
-  const clock = mock.method(Date, 'now', () => now);
-  let allowed = true;
-  const lookup = mock.method(globalThis, 'fetch', async () => allowed
-    ? Response.json({ users: [{ localId: uid, emailVerified: true }] })
-    : new Response(null, { status: 401 }));
-  t.after(() => {
-    clock.mock.restore();
-    lookup.mock.restore();
+  const token = testToken(uid);
+  let downloads = 0;
+  const network = mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    assert.equal(String(input), 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com');
+    downloads++;
+    return keyResponse();
   });
-  const issue = (seconds: number) => {
-    const claims = { sub: uid, aud: firebase.projectId, exp: now / 1000 + seconds };
-    return 'test.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.fixture';
-  };
-  const token = issue(3600);
-  assert.equal(recentlyVerifiedUser(token), null);
-  await verifyFirebaseUser(token);
-  assert.equal(recentlyVerifiedUser(token + 'other'), null);
-  now += 59_000;
-  assert.equal(recentlyVerifiedUser(token), uid);
-  now += 1_000;
-  assert.equal(recentlyVerifiedUser(token), null);
-  const short = issue(2);
-  await verifyFirebaseUser(short);
-  now += 2_000;
-  assert.equal(recentlyVerifiedUser(short), null);
-  await verifyFirebaseUser(token);
-  allowed = false;
-  assert.equal(await verifyFirebaseUser(token), null);
-  assert.equal(recentlyVerifiedUser(token), null);
+  t.after(() => network.mock.restore());
+  const verified = await Promise.all(Array.from({ length: 10 }, () => verifyFirebaseUser(token)));
+  assert.ok(verified.every(result => result === uid));
+  for (const overrides of [
+    { aud: 'other' }, { iss: 'other' }, { email_verified: false }, { exp: 1 }, { user_id: 'other' },
+    { sub: '' }, { iat: 9999999999 }, { auth_time: 9999999999 },
+  ]) assert.equal(await verifyFirebaseUser(testToken(uid, overrides)), null);
+  assert.equal(await verifyFirebaseUser('opaque-token'), null);
+  assert.equal(await verifyFirebaseUser(token.slice(0, -8) + 'mismatch'), null);
+  assert.ok(downloads <= 1);
 });
 
 test('snapshot fallback gets its own deadline and leaving the session still cancels reads', async t => {
@@ -72,7 +59,7 @@ test('snapshot fallback gets its own deadline and leaving the session still canc
 
 test('Cloudflare workspace loading gives the owner safe diagnostics and preserves recovery paths', async t => {
   const user = randomUUID();
-  const token = randomUUID();
+  const token = testToken(user);
   const id = workspaceForUser(user);
   const secret = randomUUID();
   const settings = {
@@ -88,17 +75,13 @@ test('Cloudflare workspace loading gives the owner safe diagnostics and preserve
   let readStatus = 200;
   let writeStatus = 204;
   let invalidResponse = false;
-  let firebaseDown = false;
   let accountRemoved = false;
   let workerCalls = 0;
   let writes = 0;
   const network = mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
-    if (url.hostname === 'identitytoolkit.googleapis.com') {
-      if (firebaseDown) throw new Error(privateText);
-      if (accountRemoved) return new Response(null, { status: 401 });
-      return Response.json({ users: [{ localId: user, emailVerified: true }] });
-    }
+    if (url.hostname === 'www.googleapis.com') return keyResponse();
+    if (accountRemoved) return Response.json({ version: '3', deleting: 'removed' });
     workerCalls++;
     assert.equal(url.origin, 'https://relay.example.workers.dev');
     assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer ' + secret);
@@ -139,9 +122,6 @@ test('Cloudflare workspace loading gives the owner safe diagnostics and preserve
   assert.equal(workspaceErrorNotice(privateText), null);
   assert.equal(workspaceErrorNotice('constructor'), null);
   assert.equal((await state(new Request('https://relay.test/api/state'))).status, 401);
-  firebaseDown = true;
-  await expectFailure('FIREBASE_UNAVAILABLE');
-  firebaseDown = false;
   for (const [key, value, code] of [
     ['RELAY_CLOUDFLARE_URL', 'https://*-relay.example.workers.dev', 'WORKER_URL'],
     ['RELAY_CLOUDFLARE_URL', 'http://relay.example.workers.dev', 'WORKER_URL'],
@@ -172,17 +152,9 @@ test('Cloudflare workspace loading gives the owner safe diagnostics and preserve
   await expectFailure('WORKER_RESPONSE');
   assert.equal(writes, 0);
   invalidResponse = false;
-  // A warm instance might still have a recent verification after another
-  // instance finished account deletion. It cannot recreate that workspace.
-  const claims = { sub: user, aud: firebase.projectId, exp: Math.floor(Date.now() / 1000) + 3600 };
-  const verified = 'test.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.fixture';
-  assert.equal(await verifyFirebaseUser(verified), user);
-  assert.equal(recentlyVerifiedUser(verified), user);
+  // A signed JWT remains cryptographically valid even after account deletion.
   accountRemoved = true;
-  const stale = owner();
-  stale.headers.set('x-firebase-id-token', verified);
-  assert.equal((await state(stale)).status, 401);
-  assert.equal(recentlyVerifiedUser(verified), null);
+  assert.equal((await state(owner())).status, 401);
   assert.equal(writes, 0);
   accountRemoved = false;
   writeStatus = 503;

@@ -220,3 +220,18 @@
   .relay-arrival { display: none; }
   .relay-chat-pond, .relay-rail-brand, .relay-cta { transition: none; }
 }
+
+.relay-connection {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 500; color: var(--ax-text-secondary);
+}
+.relay-connection-dot { width: 7px; height: 7px; border-radius: 50%; background: #db715e; }
+.relay-connection[data-connection="connected"] .relay-connection-dot { background: #16b58c; }
+.relay-connection:is([data-connection="loading"], [data-connection="reconnecting"]) .relay-connection-dot { background: #d8a041; }
+.relay-chat-activity {
+  width: min(100%, 1080px); margin-inline: auto; padding-inline: 24px;
+  height: 22px; flex-shrink: 0; font-size: 12px; color: var(--ax-text-secondary);
+}
+@media (max-width: 900px) {
+  .relay-connection-text { display: none; }
+}

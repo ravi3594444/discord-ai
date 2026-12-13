@@ -38,6 +38,7 @@ interface GrokComposerProps {
   isAgentActive?: boolean;
   activeStatusText?: string | null;
   canAttach?: boolean;
+  onTyping?: (active: boolean) => void;
   onSendMessage: (input: {
     authorId: string;
     body: string;
@@ -86,6 +87,7 @@ export function GrokComposer({
   isAgentActive = false,
   activeStatusText,
   canAttach = false,
+  onTyping,
   onSendMessage,
   onCreateTask,
   onRunOrchestrator,
@@ -315,6 +317,7 @@ export function GrokComposer({
     }
     setError(null);
     setSubmitting(true);
+    onTyping?.(false);
     const ok = await onSendMessage({
       authorId: 'human-you',
       body,
@@ -1131,6 +1134,7 @@ Authorization: Bearer rly_ag_<token>
           {/* Auto-growing multi-line textarea (Enter sends, Shift+Enter adds newline) */}
           <textarea
             ref={inputRef}
+            readOnly={submitting}
             rows={1}
             value={body}
             onKeyDown={handleInputKeyDown}
@@ -1140,7 +1144,9 @@ Authorization: Bearer rly_ag_<token>
               event.preventDefault();
               selectAttachment(file);
             }}
+            onBlur={() => onTyping?.(false)}
             onChange={(e) => {
+              onTyping?.(Boolean(e.target.value.trim()));
               setBody(e.target.value);
               setPickerIndex(0);
               if (error) setError(null);

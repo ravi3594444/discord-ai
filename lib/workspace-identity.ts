@@ -6,7 +6,6 @@ export const LEGACY_WORKSPACE = 'legacy';
 export interface WorkspaceScope {
   id: string;
   owner?: boolean;
-  confirmBeforeCreate?: () => Promise<boolean>;
 }
 
 export function legacyWorkspaceConfigured(): boolean {

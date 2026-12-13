@@ -149,6 +149,7 @@ export async function loadWorkspaceChanges(workspaceId: string, since: number) {
     fields = await command(['EVAL', changesScript, '1', workspaceKey(workspaceId), String(since), String(CHANGE_WINDOW)]);
   }
   const [version, deleting, ...entries] = fields;
+  if (deleting === 'removed') return null;
   if (deleting) throw new WorkspaceDeleting(deleting as DeletionScope);
   return version ? readDeltas(since, Number(version), entries) : null;
 }

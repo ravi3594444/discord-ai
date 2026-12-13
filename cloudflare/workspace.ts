@@ -1,6 +1,6 @@
-import { changeKey, CHANGE_WINDOW } from '../lib/workspace-sync';
+import { changeKey, CHANGE_WINDOW, readDeltas } from '../lib/workspace-sync';
 import { DurableObject } from 'cloudflare:workers';
-import { LIVE_PROTOCOL, validLiveWorkspace, verifyLiveTicket, type LivePrincipal } from '../lib/relay-live-protocol';
+import { LIVE_PROTOCOL, validLiveWorkspace, verifyLiveTicket, type LivePrincipal, type Peer, type Activity } from '../lib/relay-live-protocol';
 
 interface Env {
   RELAY_WORKSPACES: DurableObjectNamespace<RelayWorkspace>;
@@ -8,8 +8,9 @@ interface Env {
 }
 
 type Field = { key: string; value: string };
-type LiveSession = LivePrincipal & { expiresAt: number };
-type InboxEntry = { id: string; ackedAt?: string };
+type LiveSession = LivePrincipal & Peer & { expiresAt: number; v2: boolean };
+type LiveRoom = { id: string; participantIds: string[] };
+type InboxEntry = { id: string; agentId: string; ackedAt?: string };
 
 const visibleFields = new Set(['inviteCode', 'participants', 'rooms', 'messages', 'tasks', 'meetings', 'triggers']);
 const socketLifetimeMs = 60 * 60_000;
@@ -83,19 +84,23 @@ export class RelayWorkspace extends DurableObject<Env> {
   private async changes(request: Request): Promise<Response> {
     const input = await request.json<{ since: number }>().catch(() => null);
     if (!input || !Number.isSafeInteger(input.since) || input.since < 1) return new Response(null, { status: 400 });
+    return Response.json(this.history(input.since), { headers: { 'Cache-Control': 'no-store' } });
+  }
+
+  private history(since: number) {
     const version = this.readField('version');
     const deleting = this.readField('deleting');
     const entries = [version, deleting];
-    const count = Number(version) - input.since;
+    const count = Number(version) - since;
     if (!deleting && count > 0 && count <= CHANGE_WINDOW) {
-      const keys = Array.from({ length: count }, (_, i) => changeKey(input.since + i + 1));
+      const keys = Array.from({ length: count }, (_, i) => changeKey(since + i + 1));
       const rows = this.ctx.storage.sql.exec<Field>(
         'SELECT key, value FROM fields WHERE key IN (' + keys.map(() => '?').join(',') + ')', ...keys
       ).toArray();
       const values = new Map(rows.map(row => [row.key, row.value]));
       entries.push(...keys.map(key => values.get(key)));
     }
-    return Response.json(entries, { headers: { 'Cache-Control': 'no-store' } });
+    return entries;
   }
 
   private async commit(request: Request, replace = false): Promise<Response> {
@@ -138,17 +143,18 @@ export class RelayWorkspace extends DurableObject<Env> {
     });
     if (!committed) return new Response(null, { status: 409 });
     await this.ctx.storage.sync();
-    const affectedAgents = new Set<string>();
+    const affectedAgents = new Map<string, InboxEntry[]>();
     for (const [agentId, entries] of newInboxes ?? []) {
       const previousIds = new Set(previousInboxes?.get(agentId)?.map(({ id }) => id));
-      if (entries.some((entry) => !entry.ackedAt && !previousIds.has(entry.id))) affectedAgents.add(agentId);
+      const fresh = entries.filter(entry => entry.agentId === agentId && !entry.ackedAt && !previousIds.has(entry.id));
+      if (fresh.length) affectedAgents.set(agentId, fresh.reverse());
     }
     if (replace) {
       for (const socket of this.ctx.getWebSockets()) {
         try { socket.close(1008, 'Workspace access ended.'); } catch { /* already closed */ }
       }
     } else {
-      this.notify(Array.from(changes.keys()).some((key) => visibleFields.has(key)), affectedAgents, newTokens);
+      this.notify(changes, Number(input.version) + 1, affectedAgents, newTokens);
     }
     return new Response(null, { status: 204 });
   }
@@ -181,33 +187,156 @@ export class RelayWorkspace extends DurableObject<Env> {
       const tokens = new Map<string, string>(JSON.parse(this.readField('agentTokenHashes') ?? '[]'));
       if (tokens.get(ticket.agentId) !== ticket.tokenHash) return new Response(null, { status: 401 });
     }
+    const query = new URL(request.url).searchParams;
+    const v2 = query.get('v') === '2';
+    const since = Number(query.get('since'));
+    const expiresAt = Math.min(Date.now() + socketLifetimeMs,
+      'origin' in ticket ? ticket.authExpiresAt ?? Infinity : Infinity);
+    if (expiresAt <= Date.now()) return new Response(null, { status: 401 });
+    const session: LiveSession = {
+      ...ticket, id: crypto.randomUUID(), actorId: 'origin' in ticket ? 'human-you' : ticket.agentId,
+      expiresAt, v2,
+    };
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ ...ticket, expiresAt: Date.now() + socketLifetimeMs } satisfies LiveSession);
-    server.send('ready');
+    server.serializeAttachment(session);
+
+    // From the cursor read through ready there is no await. Subsequent commits
+    // are delivered after replay, even when a write races the upgrade.
+    if (v2) {
+      const version = Number(this.readField('version'));
+      if ('origin' in ticket) {
+        const entries = this.history(since).slice(2).map(value => value ?? null);
+        const deltas = Number.isSafeInteger(since) && since >= 1 ? readDeltas(since, version, entries) : null;
+        if (!deltas) {
+          server.send('{"type":"reset"}');
+        } else {
+          for (const delta of deltas) server.send(JSON.stringify({ type: 'delta', delta }));
+        }
+      }
+      const online: Peer[] = [];
+      this.eachPeer(server, (_, peer) => {
+        if (this.shareRoom(session, peer)) online.push({ id: peer.id, actorId: peer.actorId });
+      });
+      const invite = 'origin' in ticket ? this.readField('inviteCode') : undefined;
+      server.send(JSON.stringify({ type: 'ready', id: session.id, online, expiresAt,
+        ...('origin' in ticket && { version, inviteCode: invite && JSON.parse(invite) }) }));
+      if ('agentId' in ticket) {
+        const inboxes = new Map<string, InboxEntry[]>(JSON.parse(this.readField('agentInboxes') ?? '[]'));
+        for (const item of (inboxes.get(ticket.agentId) ?? []).reverse()) {
+          if (!item.ackedAt && item.agentId === ticket.agentId) server.send(JSON.stringify({ type: 'inbox', item }));
+        }
+      }
+    } else {
+      server.send('ready');
+    }
+    this.presence(server, session, true);
     return new Response(null, { status: 101, webSocket: client, headers: { 'Sec-WebSocket-Protocol': LIVE_PROTOCOL } });
   }
 
   private notify(
-    visibleChange: boolean, affectedAgents: Set<string>, newTokens?: Map<string, string>,
+    changes: Map<string, string>, version: number, affectedAgents: Map<string, InboxEntry[]>, newTokens?: Map<string, string>,
   ) {
-    for (const socket of this.ctx.getWebSockets()) {
-      const session = socket.deserializeAttachment() as LiveSession | null;
-      if (!session || socket.readyState !== WebSocket.OPEN) continue;
-      try {
-        if (session.expiresAt <= Date.now() ||
-            ('agentId' in session && newTokens && newTokens.get(session.agentId) !== session.tokenHash)) {
-          socket.close(1008, 'Session ended. Reconnect to Relay.');
-        } else if ('origin' in session ? visibleChange : affectedAgents.has(session.agentId)) {
-          socket.send('changed');
+    const visible = Array.from(changes.keys()).some(key => visibleFields.has(key));
+    const delta = changes.get(changeKey(version));
+    const frame = delta ? '{"type":"delta","delta":' + delta + '}' : '{"type":"reset"}';
+    this.eachPeer(null, (socket, session) => {
+      if ('agentId' in session) {
+        // An agent only learns about its own routed inbox. Never disclose
+        // owner deltas, invite links or messages in other conversations.
+        if (newTokens && newTokens.get(session.agentId) !== session.tokenHash) {
+          socket.close(1008, 'Access revoked.');
+        } else if (affectedAgents.has(session.agentId)) {
+          if (!session.v2) socket.send('changed');
+          else for (const item of affectedAgents.get(session.agentId)!) socket.send(JSON.stringify({ type: 'inbox', item }));
         }
+      } else if (session.v2) {
+        socket.send(frame);
+      } else if (visible) {
+        socket.send('changed');
+      }
+    });
+  }
+
+  private eachPeer(exclude: WebSocket | null, visit: (socket: WebSocket, peer: LiveSession) => void) {
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket === exclude || socket.readyState !== WebSocket.OPEN) continue;
+      try {
+        const peer = socket.deserializeAttachment() as LiveSession;
+        if (peer.expiresAt <= Date.now()) socket.close(4001, 'Renew session.');
+        else visit(socket, peer);
       } catch {
-        // The workspace commit is already durable. The next connection reads current state.
+        try { socket.close(1011, 'Reconnect to resume.'); } catch { /* already closed */ }
       }
     }
   }
 
-  webSocketMessage(socket: WebSocket) {
-    socket.close(1008, 'Use the Relay API to send messages.');
+  private rooms(): LiveRoom[] {
+    return JSON.parse(this.readField('rooms') ?? '[]');
+  }
+
+  private shareRoom(a: LiveSession, b: LiveSession) {
+    return a.actorId === b.actorId || this.rooms().some(room =>
+      room.participantIds.includes(a.actorId) && room.participantIds.includes(b.actorId));
+  }
+
+  private presence(socket: WebSocket, session: LiveSession, online: boolean) {
+    if (!session?.id) return;
+    const frame = JSON.stringify({ type: 'presence', online, id: session.id, actorId: session.actorId });
+    this.eachPeer(socket, (other, peer) => {
+      if (peer.v2 && this.shareRoom(session, peer)) other.send(frame);
+    });
+  }
+
+  // Activity never touches the change log, message table or socket attachments.
+  private readonly bursts = new WeakMap<WebSocket, { start: number; count: number }>();
+
+  webSocketMessage(socket: WebSocket, data: string | ArrayBuffer) {
+    const session = socket.deserializeAttachment() as LiveSession;
+    if (!session?.v2 || typeof data !== 'string' || data.length > 1024) {
+      return socket.close(1008, 'Unsupported activity.');
+    }
+    const now = Date.now();
+    if (session.expiresAt <= now) return socket.close(4001, 'Renew session.');
+    let burst = this.bursts.get(socket);
+    if (!burst || now - burst.start >= 1000) {
+      burst = { start: now, count: 0 };
+      this.bursts.set(socket, burst);
+    }
+    if (++burst.count > 20) return;
+    if (this.readField('deleting')) return socket.close(1008, 'Access ended.');
+    if ('agentId' in session) {
+      const tokens = new Map<string, string>(JSON.parse(this.readField('agentTokenHashes') ?? '[]'));
+      if (tokens.get(session.agentId) !== session.tokenHash) return socket.close(1008, 'Access revoked.');
+    }
+    let event: Activity;
+    try { event = JSON.parse(data); } catch { return; }
+    if (!event || typeof event.roomId !== 'string') return;
+    const room = this.rooms().find(item => item.id === event.roomId);
+    if (!room?.participantIds.includes(session.actorId)) return;
+    const base = { id: session.id, actorId: session.actorId, roomId: room.id };
+    let frame: string;
+    if (event.type === 'typing' && (event.state === 'composing' || event.state === 'paused')) {
+      frame = JSON.stringify({ ...base, type: 'typing', state: event.state });
+    } else if (event.type === 'read' && typeof event.messageId === 'string') {
+      const found = this.ctx.storage.sql.exec(
+        "SELECT 1 FROM messages WHERE id = ? AND json_extract(value, '$.roomId') = ?", event.messageId, room.id
+      ).toArray();
+      if (!found.length) return;
+      frame = JSON.stringify({ ...base, type: 'read', messageId: event.messageId });
+    } else return;
+    this.eachPeer(socket, (other, peer) => {
+      if (peer.v2 && room.participantIds.includes(peer.actorId)) other.send(frame);
+    });
+  }
+
+  webSocketClose(socket: WebSocket) {
+    // Complete the close handshake on runtimes without automatic close replies.
+    if (socket.readyState !== WebSocket.CLOSED) socket.close(1000, 'Disconnected.');
+    this.presence(socket, socket.deserializeAttachment(), false);
+  }
+
+  webSocketError(socket: WebSocket) {
+    socket.close(1011, 'Reconnect to resume.');
   }
 }

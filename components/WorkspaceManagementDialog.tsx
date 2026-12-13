@@ -5,6 +5,7 @@ import { reauthenticateWithPopup } from 'firebase/auth';
 import { Link2, Trash2, Unplug } from 'lucide-react';
 import type { AgentCard } from '@/lib/a2a-types';
 import { googleProvider } from '@/lib/firebase';
+import { forgetWorkspace } from '@/lib/workspace-cache';
 import { useAuth } from './AuthProvider';
 import { Button } from './Button';
 
@@ -93,6 +94,7 @@ export function WorkspaceManagementDialog({ action, locked, onLocked, onCancel, 
             for (const key of ['relay-theme', 'relay-thread-style', 'relay-ascii-background']) localStorage.removeItem(key);
           }
         } catch { /* Browser storage may be disabled. */ }
+        await forgetWorkspace(user.uid);
         if (action.kind === 'account') await signOut();
         window.location.replace(action.kind === 'account' ? '/login' : '/workspace');
         return;

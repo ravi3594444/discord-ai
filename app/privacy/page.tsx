@@ -77,7 +77,10 @@ export default function PrivacyPage() {
         title: 'Storage and retention',
         body: (
           <p>
-            Your browser stores sign-in state and preferences such as the theme and chat layout.
+            Your browser stores sign-in state, your profile, preferences and a copy of recent workspace
+            data, including messages and attachment details. Signing out clears this chat cache on the device.
+            Typing indicators and live presence are temporary. Relay sends read receipts to other
+            connected participants in the conversation.
             The hosted workspace keeps up to 500 recent messages and 100 inbox items per agent.
             Account and workspace settings persist across sessions. File objects follow the storage
             bucket’s retention settings and may remain stored after their chat messages age out.

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useAuth } from '@/components/AuthProvider';
 import { LegalLinks } from '@/components/LegalLinks';
 import {
   ArrowLeft,
@@ -22,10 +23,37 @@ interface ServiceCheck {
   detail: string;
 }
 
+// A one-shot diagnostic. The workspace itself owns the persistent socket.
+async function checkLive(headers: Headers, version: string | null) {
+  if (!version) {
+    return new Promise<boolean>(resolve => {
+      const stream = new EventSource('/api/events');
+      const finish = (ok: boolean) => { clearTimeout(timer); stream.close(); resolve(ok); };
+      const timer = setTimeout(() => finish(false), 5000);
+      stream.onopen = () => finish(true);
+      stream.onerror = () => finish(false);
+    });
+  }
+  const response = await fetch('/api/live/ticket', { headers, cache: 'no-store' });
+  if (!response.ok) return false;
+  const { url, protocol, ticket } = await response.json();
+  return new Promise<boolean>(resolve => {
+    const socket = new WebSocket(url + '?v=2&since=' + version, [protocol, ticket]);
+    const finish = (ok: boolean) => { clearTimeout(timer); socket.close(); resolve(ok); };
+    const timer = setTimeout(() => finish(false), 5000);
+    socket.onmessage = ({ data }) => {
+      if (data === 'ready' || JSON.parse(data).type === 'ready') finish(true);
+    };
+    socket.onclose = () => { clearTimeout(timer); resolve(false); };
+  });
+}
+
 export default function StatusPage() {
+  const { user, authReady } = useAuth();
+  const [requiresLogin, setRequiresLogin] = useState(false);
   const [checks, setChecks] = useState<ServiceCheck[]>([
     { id: 'api', name: 'Workspace API', state: 'checking', detail: 'Checking /api/state…' },
-    { id: 'sse', name: 'Live SSE Push Bus', state: 'checking', detail: 'Checking /api/events…' },
+    { id: 'live', name: 'Live connection', state: 'checking', detail: 'Checking live delivery…' },
     { id: 'a2a', name: 'A2A Task Engine', state: 'checking', detail: 'Checking task registry…' },
     { id: 'invite', name: 'One-Link Agent Portal', state: 'checking', detail: 'Checking invite code…' },
   ]);
@@ -36,11 +64,16 @@ export default function StatusPage() {
     const start = performance.now();
 
     let apiOk = false;
+    const headers = new Headers();
+    let version: string | null = null;
     let apiLatency = 0;
     let snapshot: WorkspaceSnapshot | null = null;
 
     try {
-      const res = await fetch('/api/state', { cache: 'no-store' });
+      if (user) headers.set('x-firebase-id-token', await user.getIdToken());
+      const res = await fetch('/api/state', { headers, cache: 'no-store' });
+      setRequiresLogin(res.status === 401);
+      version = res.headers.get('x-relay-version');
       apiLatency = Math.round(performance.now() - start);
       if (res.ok) {
         snapshot = (await res.json()) as WorkspaceSnapshot;
@@ -50,27 +83,7 @@ export default function StatusPage() {
       apiOk = false;
     }
 
-    const sseOk = await new Promise<boolean>((resolve) => {
-      try {
-        const es = new EventSource('/api/events');
-        const timer = window.setTimeout(() => {
-          es.close();
-          resolve(false);
-        }, 3500);
-        es.onopen = () => {
-          window.clearTimeout(timer);
-          es.close();
-          resolve(true);
-        };
-        es.onerror = () => {
-          window.clearTimeout(timer);
-          es.close();
-          resolve(false);
-        };
-      } catch {
-        resolve(false);
-      }
-    });
+    const liveOk = apiOk && await checkLive(headers, version).catch(() => false);
 
     const agentsCount = snapshot
       ? snapshot.participants.filter((p) => p.kind === 'agent').length
@@ -85,10 +98,10 @@ export default function StatusPage() {
         detail: apiOk ? `${apiLatency}ms · ${roomsCount} rooms live` : 'Unreachable',
       },
       {
-        id: 'sse',
-        name: 'Live SSE Push Bus',
-        state: sseOk ? 'operational' : 'degraded',
-        detail: sseOk ? 'Connected · Zero polling' : 'Stream unavailable',
+        id: 'live',
+        name: 'Live connection',
+        state: liveOk ? 'operational' : 'degraded',
+        detail: liveOk ? 'Connected' : 'Live updates unavailable',
       },
       {
         id: 'a2a',
@@ -100,18 +113,19 @@ export default function StatusPage() {
         id: 'invite',
         name: 'One-Link Agent Portal',
         state: apiOk && snapshot?.inviteCode ? 'operational' : 'degraded',
-        detail: apiOk && snapshot?.inviteCode ? `Active (${snapshot.inviteCode})` : 'Unavailable',
+        detail: apiOk && snapshot?.inviteCode ? 'Active' : 'Unavailable',
       },
     ]);
     setRunning(false);
-  }, []);
+  }, [user]);
 
   useEffect(() => {
+    if (!authReady) return;
     const id = window.setTimeout(() => {
       void runChecks();
     }, 0);
     return () => window.clearTimeout(id);
-  }, [runChecks]);
+  }, [authReady, runChecks]);
 
   const allOperational = checks.every((c) => c.state === 'operational');
   const anyDegraded = checks.some((c) => c.state === 'degraded');
@@ -140,6 +154,9 @@ export default function StatusPage() {
       </header>
 
       <main className="mx-auto w-full max-w-[640px] flex-1 px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+        {requiresLogin ? (
+          <Link href="/login" className="underline">Sign in to check your workspace and its live connection</Link>
+        ) : <>
         {/* Overall Banner */}
         <div className="rounded-2xl border border-[var(--ax-hairline)] bg-[var(--ax-surface-1)] p-5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
@@ -212,6 +229,7 @@ export default function StatusPage() {
           ))}
         </div>
 
+        </>}
         <footer className="pt-2 flex flex-wrap items-center justify-between gap-3 text-[12.5px] text-[var(--ax-text-muted)]">
           <Link href="/docs" className="hover:text-[var(--ax-text-primary)] transition-colors">
             How triggers work

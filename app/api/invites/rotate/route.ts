@@ -8,4 +8,4 @@ export const POST = withWorkspaceRoute(async (request: Request) => {
   const inviteCode = rotateWorkspaceInvite(body.inviteCode);
   if (!inviteCode) return Response.json({ errors: { form: 'This link already changed. Refresh and try again.' } }, { status: 409 });
   return Response.json({ inviteCode }, { headers: { 'Cache-Control': 'private, no-store' } });
-}, 'owner');
+}, 'owner', 'sensitive');

@@ -1,13 +1,13 @@
 import { NextResponse } from 'next/server';
 import { extractBearerToken } from './a2a-security';
-import { recentlyVerifiedUser, verifyFirebaseUser } from './firebase-server-auth';
+import { confirmFirebaseUser, verifyFirebaseUser } from './firebase-server-auth';
 import { authenticateAgentToken, runInWorkspace, WorkspaceUnavailable } from './hub-store';
 import { workspaceForAgentToken, workspaceForInvite, workspaceForUser } from './workspace-identity';
 import { usesDurableWorkspace, WorkspaceConflict, WorkspaceDeleting } from './workspace-persistence';
 import { WorkspaceServiceError } from './workspace-errors';
 
 type Access = 'owner' | 'owner-or-agent' | 'invite';
-type Verification = 'fresh' | 'cached-read';
+type Verification = 'local' | 'sensitive';
 
 function deny(message: string, status: number, field = 'auth') {
   return NextResponse.json({ errors: { [field]: message } }, {
@@ -15,39 +15,37 @@ function deny(message: string, status: number, field = 'auth') {
   });
 }
 
-async function verifyOwner(token: string | null) {
+async function verifyOwner(token: string, sensitive: boolean) {
   try {
-    return await verifyFirebaseUser(token);
+    const uid = await verifyFirebaseUser(token);
+    if (uid && sensitive && !await confirmFirebaseUser(token, uid)) return null;
+    return uid;
   } catch {
     throw new WorkspaceServiceError('FIREBASE_UNAVAILABLE');
   }
 }
 
-// Only opt-in owner reads can reuse Firebase verification. Resolve the
-// workspace and enforce its current deletion/permission state on every call.
 async function runAsOwner(
   request: Request, verification: Verification, showErrorCode: boolean,
-  handle: (owner: { uid: string; id: string; token: string }, cached: boolean) => Promise<Response>,
+  handle: (owner: { uid: string; id: string; token: string }) => Promise<Response>,
 ) {
   const token = request.headers.get('x-firebase-id-token');
   if (!token) return deny('Sign in with a verified Firebase account.', 401);
   const started = performance.now();
-  const reusable = verification === 'cached-read' && request.method === 'GET';
-  const cached = reusable ? recentlyVerifiedUser(token) : null;
   let verifiedAt: number | undefined;
   let response: Response;
   try {
-    const uid = cached ?? await verifyOwner(token);
+    const uid = await verifyOwner(token, verification === 'sensitive');
     if (!uid) return deny('Sign in with a verified Firebase account.', 401);
     verifiedAt = performance.now();
-    response = await handle({ uid, id: workspaceForUser(uid), token }, Boolean(cached));
+    response = await handle({ uid, id: workspaceForUser(uid), token });
   } catch (error) {
     if (error instanceof WorkspaceUnavailable) return deny('Sign in with a verified Firebase account.', 401);
     response = workspaceError(error, showErrorCode);
   }
-  if (reusable) {
+  if (verification === 'local') {
     const end = performance.now();
-    const auth = (cached ? 'auth_cache' : 'firebase') + ';dur=' + Math.round((verifiedAt ?? end) - started);
+    const auth = 'jwt;dur=' + Math.round((verifiedAt ?? end) - started);
     const storage = verifiedAt === undefined ? '' : ', workspace;dur=' + Math.round(end - verifiedAt);
     response.headers.set('Server-Timing', auth + storage);
   }
@@ -81,7 +79,7 @@ function workspaceError(error: unknown, owner: boolean) {
 // create a workspace as a side effect (in particular during deletion).
 export function withHostedOwner(
   handler: (request: Request, owner: { uid: string; id: string; token: string }) => Promise<Response>,
-  verification: Verification = 'fresh',
+  verification: Verification = 'local',
 ) {
   return async (request: Request) => {
     if (!usesDurableWorkspace()) return deny('Requires a hosted workspace.', 404);
@@ -94,7 +92,7 @@ export function withHostedOwner(
 export function withWorkspaceRoute<Args extends unknown[]>(
   handler: (request: Request, ...args: Args) => Promise<Response>,
   access: Access = 'owner-or-agent',
-  verification: Verification = 'fresh',
+  verification: Verification = 'local',
 ): (request: Request, ...args: Args) => Promise<Response> {
   return async (request, ...args) => {
     try {
@@ -120,11 +118,8 @@ export function withWorkspaceRoute<Args extends unknown[]>(
         }, { id });
       }
 
-      return await runAsOwner(request, verification, access === 'owner', ({ uid, id, token }, cached) =>
-        runInWorkspace(handle, {
-          id, owner: true,
-          confirmBeforeCreate: cached ? async () => await verifyOwner(token) === uid : undefined,
-        }));
+      return await runAsOwner(request, verification, access === 'owner', ({ id }) =>
+        runInWorkspace(handle, { id, owner: true }));
     } catch (error) {
       if (error instanceof WorkspaceUnavailable) {
         return access === 'invite'

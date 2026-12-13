@@ -67,13 +67,11 @@ export const DELETE = withHostedOwner(async (request, { uid, token, id }) => {
     } else {
       // Keep authentication available for retries until storage is clear.
       await deleteFirebaseAccount(token, uid);
-      // All data has already gone. A legacy namespace needs the empty marker
-      // so its configured bootstrap invite can never recreate the workspace.
-      if (id !== LEGACY_WORKSPACE) {
-        await replaceWorkspace(id, version, {}).catch(() => {
-          console.warn('Relay could not remove an empty deletion marker.');
-        });
-      }
+      // Block replay of still-valid signed JWTs on every server instance.
+      // This marker contains no account details or workspace content.
+      await replaceWorkspace(id, version, { deleting: 'removed' }).catch(() => {
+        console.warn('Relay retained the account deletion lock.');
+      });
     }
     return new Response(null, { status: 204 });
   } catch (error) {
@@ -82,4 +80,4 @@ export const DELETE = withHostedOwner(async (request, { uid, token, id }) => {
       ? failure(503, 'Deletion paused. Your workspace is locked. Retry to finish removing your data.', scope)
       : failure(503, 'Relay could not verify storage access. Try again or contact support.');
   }
-});
+}, 'sensitive');

@@ -1,3 +1,4 @@
+import { keyResponse, testToken } from '../tests/firebase-fixture';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { mock } from 'node:test';
@@ -29,8 +30,7 @@ function request(headers: HeadersInit = {}, data?: object, path = '/', method?: 
 
 function credentials(uid: string, age = 0) {
   const now = Math.floor(Date.now() / 1000);
-  const claims = { sub: uid, aud: firebase.projectId, auth_time: now - age, exp: now + 3600 };
-  return { 'x-firebase-id-token': 'test.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.fixture' };
+  return { 'x-firebase-id-token': testToken(uid, { auth_time: now - age }) };
 }
 
 function fakeRedis() {
@@ -84,6 +84,7 @@ for (const legacy of [false, true]) {
     const access = mock.method(GoogleAuth.prototype, 'getAccessToken', async () => 'storage-token');
     const remote = mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
+      if (url.hostname === 'www.googleapis.com') return keyResponse();
       const body = () => JSON.parse(String(init?.body));
       if (url.hostname === 'redis.test') return Response.json({ result: redis(body()) });
       if (url.hostname === 'identitytoolkit.googleapis.com') {
@@ -146,9 +147,9 @@ for (const legacy of [false, true]) {
     const getUpdates = (v: string | null, headers: HeadersInit = owner) => changes(request(headers, undefined, '/?since=' + v));
     const current = await getUpdates(initialVersion);
     assert.equal(current.status, 204);
-    assert.match(first.headers.get('Server-Timing')!, /^firebase;dur=\d+, workspace;dur=\d+$/);
-    assert.match(current.headers.get('Server-Timing')!, /^auth_cache;dur=/);
-    assert.equal(lookups, 1);
+    assert.match(first.headers.get('Server-Timing')!, /^jwt;dur=\d+, workspace;dur=\d+$/);
+    assert.match(current.headers.get('Server-Timing')!, /^jwt;dur=/);
+    assert.equal(lookups, 0);
     assert.equal((await getUpdates('-1')).status, 400);
     const register = (inviteCode: string, handle = 'helper') => join(request({}, {
       name: 'Helper', handle, inviteCode, executionMode: 'external', webhookUrl: 'https://helper.example.test/notify',

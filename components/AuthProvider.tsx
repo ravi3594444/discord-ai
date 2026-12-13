@@ -7,10 +7,11 @@ import React, {
   useEffect,
   useMemo,
   useState,
+  useRef,
 } from 'react';
 import {
   onAuthStateChanged,
-  reload,
+  onIdTokenChanged,
   signInWithPopup,
   signOut as firebaseSignOut,
   type User,
@@ -18,12 +19,12 @@ import {
 import {
   doc,
   getDoc,
-  onSnapshot,
   serverTimestamp,
   setDoc,
   updateDoc,
   writeBatch,
-} from 'firebase/firestore';
+} from 'firebase/firestore/lite';
+import { forgetWorkspace, markWorkspaceUser } from '@/lib/workspace-cache';
 import {
   auth,
   db,
@@ -113,6 +114,12 @@ function readLocalThreadStyle(): 'clean' | 'bubbles' {
   return 'clean';
 }
 
+function saveProfile(user: User, profile: RelayUserProfile) {
+  try {
+    localStorage.setItem('relay-profile:' + user.uid, JSON.stringify({ login: user.metadata.lastSignInTime, profile }));
+  } catch { /* Storage may be disabled. */ }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<RelayUserProfile | null>(null);
@@ -120,7 +127,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const syncUserDocuments = useCallback(async (firebaseUser: User) => {
+  const signingIn = useRef(false);
+  const syncUserDocuments = useCallback(async (firebaseUser: User, interactive: boolean) => {
     const uid = firebaseUser.uid;
     const profilePath = `users/${uid}`;
     const privatePath = `users/${uid}/private/account`;
@@ -146,9 +154,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (!profileSnap.exists()) {
-      // A different device may have deleted the account while this tab held
-      // a cached token. Check that the identity still exists before creating it.
-      await reload(firebaseUser);
+      // Create profile documents only for an interactive sign-in.
+      if (!interactive) return;
       if (auth.currentUser?.uid !== uid) return;
       const batch = writeBatch(db);
       const initialProfile = {
@@ -179,11 +186,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, profilePath);
       }
-      return;
+      return initialProfile;
     }
 
-    // Existing profile: refresh private sign-in timestamp safely
-    if (safeEmail.length >= 3) {
+    // Only an interactive sign-in should advance the recorded sign-in time.
+    if (interactive && safeEmail.length >= 3) {
       let privateSnap;
       try {
         privateSnap = await getDoc(privateRef);
@@ -215,88 +222,79 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
     }
+    return profileSnap.data();
   }, []);
 
   useEffect(() => {
-    let unsubProfile: (() => void) | null = null;
-
-    const unsubAuth = onAuthStateChanged(auth, (nextUser) => {
-      if (unsubProfile) {
-        unsubProfile();
-        unsubProfile = null;
-      }
-
-      setUser(nextUser);
-
-      if (!nextUser) {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, next => {
+      markWorkspaceUser(next?.uid ?? null);
+      setUser(next);
+      setAuthReady(true);
+      if (!next) {
         setProfile(null);
-        setAuthReady(true);
         return;
       }
-
-      // Optimistic local profile immediately while Firestore syncs
-      const fallbackName = sanitizeDisplayName(
-        nextUser.displayName || nextUser.email?.split('@')[0] || 'Member',
-        'Member'
-      );
-      const fallbackHandle = sanitizeHandle(
-        nextUser.email?.split('@')[0] || fallbackName,
-        `member-${nextUser.uid.slice(0, 6).toLowerCase()}`
-      );
-      setProfile((prev) =>
-        prev && prev.uid === nextUser.uid
-          ? prev
-          : {
-              uid: nextUser.uid,
-              displayName: fallbackName,
-              handle: fallbackHandle,
-              photoURL: sanitizePhotoURL(nextUser.photoURL),
-              status: 'online',
-              theme: readLocalTheme(),
-              threadStyle: readLocalThreadStyle(),
-            }
-      );
-      setAuthReady(true);
-
-      const profilePath = `users/${nextUser.uid}`;
-      const profileRef = doc(db, 'users', nextUser.uid);
-
-      void syncUserDocuments(nextUser).catch((err) => {
-        console.error('Account sync error:', err);
-      });
-
-      unsubProfile = onSnapshot(
-        profileRef,
-        (snap) => {
-          if (!snap.exists()) return;
-          const data = snap.data();
-          setProfile({
-            uid: nextUser.uid,
-            displayName:
-              typeof data.displayName === 'string' ? data.displayName : fallbackName,
-            handle: typeof data.handle === 'string' ? data.handle : fallbackHandle,
-            photoURL: typeof data.photoURL === 'string' ? data.photoURL : '',
-            status:
-              data.status === 'busy' || data.status === 'away' ? data.status : 'online',
-            theme: data.theme === 'light' ? 'light' : 'dark',
-            threadStyle: data.threadStyle === 'bubbles' ? 'bubbles' : 'clean',
-          });
-        },
-        (error) => {
-          try {
-            handleFirestoreError(error, OperationType.GET, profilePath);
-          } catch {
-            // Logged via structured FirestoreErrorInfo
-          }
+      const name = sanitizeDisplayName(next.displayName || next.email?.split('@')[0] || 'Member', 'Member');
+      const fallback: RelayUserProfile = {
+        uid: next.uid, displayName: name, photoURL: sanitizePhotoURL(next.photoURL),
+        handle: sanitizeHandle(next.email?.split('@')[0] || name, 'member-' + next.uid.slice(0, 6)),
+        status: 'online', theme: readLocalTheme(), threadStyle: readLocalThreadStyle(),
+      };
+      const key = 'relay-profile:' + next.uid;
+      try {
+        const cached = JSON.parse(localStorage.getItem(key) || 'null');
+        if (cached?.profile?.uid === next.uid && cached.login === next.metadata.lastSignInTime) {
+          setProfile(cached.profile);
+          return;
         }
-      );
+      } catch { /* Local storage is optional. */ }
+      setProfile(fallback);
+      void syncUserDocuments(next, signingIn.current).then(data => {
+        if (!active || !data || auth.currentUser?.uid !== next.uid) return;
+        const profile: RelayUserProfile = {
+          uid: next.uid,
+          displayName: typeof data.displayName === 'string' ? data.displayName : name,
+          handle: typeof data.handle === 'string' ? data.handle : fallback.handle,
+          photoURL: sanitizePhotoURL(data.photoURL),
+          status: data.status === 'busy' || data.status === 'away' ? data.status : 'online',
+          theme: data.theme === 'light' ? 'light' : 'dark',
+          threadStyle: data.threadStyle === 'bubbles' ? 'bubbles' : 'clean',
+        };
+        setProfile(profile);
+        saveProfile(next, profile);
+      }).catch(() => { /* A profile outage must not block chat. */ });
     });
-
-    return () => {
-      unsubAuth();
-      if (unsubProfile) unsubProfile();
-    };
+    return () => { active = false; unsubscribe(); };
   }, [syncUserDocuments]);
+
+  // Schedule one refresh from the actual token expiry. The SDK also refreshes
+  // on demand after sleep. A new token reschedules this without logging in.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    let generation = 0;
+    const schedule = (current: User | null) => {
+      const serial = ++generation;
+      clearTimeout(timer);
+      if (!current) return;
+      void current.getIdTokenResult().then(result => {
+        if (serial !== generation) return;
+        const wait = Date.parse(result.expirationTime) - Date.now() - 4 * 60_000;
+        timer = setTimeout(() => {
+          if (navigator.onLine && serial === generation) void current.getIdToken(true).catch(() => {});
+        }, Math.max(0, wait));
+      }).catch(() => {});
+    };
+    const unsubscribe = onIdTokenChanged(auth, schedule);
+    const resume = () => schedule(auth.currentUser);
+    window.addEventListener('online', resume);
+    return () => {
+      generation++;
+      clearTimeout(timer);
+      window.removeEventListener('online', resume);
+      unsubscribe();
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -349,6 +347,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthBusy(true);
     setAuthError(null);
     try {
+      signingIn.current = true;
       await signInWithPopup(auth, googleProvider);
       return { ok: true };
     } catch (error) {
@@ -366,6 +365,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthError(message);
       return { ok: false, error: message };
     } finally {
+      signingIn.current = false;
       setAuthBusy(false);
     }
   }, []);
@@ -374,7 +374,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthBusy(true);
     setAuthError(null);
     try {
+      const uid = auth.currentUser?.uid;
       await firebaseSignOut(auth);
+      if (uid) await forgetWorkspace(uid);
       setProfile(null);
       return { ok: true };
     } catch {
@@ -410,6 +412,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           photoURL: sanitizePhotoURL(profile?.photoURL ?? user.photoURL),
           updatedAt: serverTimestamp(),
         });
+        setProfile(current => {
+          if (!current || current.uid !== user.uid) return current;
+          const next = { ...current, displayName: safeName, handle: safeHandle };
+          saveProfile(user, next);
+          return next;
+        });
         return { ok: true };
       } catch (error) {
         try {
@@ -431,6 +439,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await updateDoc(profileRef, {
           status,
           updatedAt: serverTimestamp(),
+        });
+        setProfile(current => {
+          if (!current || current.uid !== user.uid) return current;
+          const next = { ...current, status };
+          saveProfile(user, next);
+          return next;
         });
         return { ok: true };
       } catch (error) {
@@ -459,6 +473,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (input.threadStyle) payload.threadStyle = input.threadStyle;
       try {
         await updateDoc(profileRef, payload);
+        setProfile(current => {
+          if (!current || current.uid !== user.uid) return current;
+          const next = { ...current, ...input };
+          saveProfile(user, next);
+          return next;
+        });
       } catch (error) {
         try {
           handleFirestoreError(error, OperationType.UPDATE, profilePath);
